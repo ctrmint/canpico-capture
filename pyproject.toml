@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "canpico-capture"
+version = "0.1.0"
+description = "Record a CAN bus to pcap with a Canis Labs CANPico (listen-only by default)"
+requires-python = ">=3.9"
+dependencies = [
+    "pyserial>=3.5",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+canpico-capture = "canpico_capture:main"
+
+[tool.setuptools]
+py-modules = ["canpico_capture"]
