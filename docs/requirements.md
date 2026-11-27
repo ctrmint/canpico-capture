@@ -1,0 +1,16 @@
+# Requirements
+
+The tool's requirement IDs, in one place. Issues quote them; this file is the
+authoritative wording. When a requirement changes, change it here first, with the ADR
+that changes it, then the issues that quote it.
+
+| ID | Requirement | Issues | Change |
+|---|---|---|---|
+| `CAP-01` | Record every classical CAN frame the CANPico receives (11 and 29-bit, data and remote) to a pcap file, link type `LINKTYPE_CAN_SOCKETCAN`, that Wireshark and `mbetool` read. | #1 |  |
+| `CAP-02` | Listen-only by default: the CANPico never drives the bus unless asked. Transmitting needs an explicit bench-only option that warns every time. | #1 |  |
+| `CAP-03` | Time frames with the controller's microsecond clock, unwrapped across its 32-bit wrap, and anchored to the laptop's clock. | #1 |  |
+| `CAP-04` | Show progress while recording (frames a second, error events, the busiest IDs), and a count per ID at the end. Count the controller's error events. | #1 |  |
+| `CAP-05` | Always leave the CANPico offline when recording stops, whether by Ctrl-C, after `--seconds`, or after an error. Never write to the board's flash. | #1 |  |
+| `CAP-06` | Treat recordings as private vehicle data: never commit them (`.gitignore`), and say so at the end of every recording. | #1 |  |
+| `CAP-07` | Optionally write a `candump -L` style text log of the same frames. | #1 |  |
+| `TEST-01` | Test the laptop side end to end without hardware, with made-up frames only, never a recording of a real car. Confirm on hardware as in the test plan. | #1 |  |
