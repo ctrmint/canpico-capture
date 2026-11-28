@@ -12,3 +12,6 @@ dist/
 *.pcapng
 *.log
 captures/
+
+# Local blog drafts, kept out of the repo
+/blogs/
