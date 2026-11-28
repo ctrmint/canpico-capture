@@ -22,6 +22,29 @@ one, give `--port`.
 
 **In the car,** share the bus through an OBD-II splitter, or in parallel with another device's lead at a join.
 
+### Wiring an OBD-II plug: check the pin numbers
+
+A car's OBD-II port is a **female** socket. Anything you make to plug into it has a
+**male** plug, whose face is the **mirror image** of the socket:
+
+![The car's OBD-II socket and a male plug, face on, with CAN-H, CAN-L, ground and +12 V marked](images/obd2-pinout.png)
+
+- **On a male plug, looking at the pin tips** with the wider row at the top: CAN-H
+  (pin 6) is in the top row, **3rd from the left**, and CAN-L (pin 14) is directly
+  below it. Pin 16 (+12 V) is bottom left.
+- **From the back of the plug** (where the wires and solder are), it looks like the
+  car's socket: CAN-H is 3rd from the right.
+- **Wiring a male plug from a picture of the socket puts the CAN wires on pins 3 and
+  11**, which carry nothing on the 420R. The ground still works, because pins 4 and 5
+  sit in the middle and just swap. You then record **0 frames and 0 errors**, while
+  Easimap works fine through the same splitter. That's what happened before the first
+  good recording.
+- **Check with the meter** against the numbers moulded on your plug: CAN-H terminal
+  to pin 6, CAN-L to pin 14, GND to pin 5 (or 4), and nothing on pin 16.
+- **Wire colours aren't standard** in OBD leads and splitters, so identify each wire by
+  its pin number, never its colour. For your own leads, pick one convention, for
+  example SAE J1939's yellow for CAN-H and green for CAN-L, and label both ends.
+
 ### Termination (JP1)
 
 A CAN bus needs **exactly two** 120 ohm terminators, one at each end.
@@ -68,7 +91,7 @@ python3 <caterham-420r-ecu skill>/scripts/mbetool.py easimap-trace --ec2 <defini
 |---|---|
 | "No CANPico found" | Not plugged in, or more than one board connected: give `--port` |
 | "The CANPico didn't start the recorder" | The board is busy or stuck. Unplug and replug its USB, then try again |
-| 0 frames | No traffic reaches it: check the wiring and the ignition. Remember that in listen-only mode something else must acknowledge |
+| 0 frames | No traffic reaches it: check the wiring (above all, a male plug wired as a mirror image: see "Wiring an OBD-II plug") and the ignition. Remember that in listen-only mode something else must acknowledge |
 | One ID repeated thousands of times a second | Nothing acknowledges the sender, so it keeps resending. Add something that acknowledges, or use `--mode ack` |
 | Many error events | A bitrate mismatch (try `--bitrate`), swapped CAN-H and CAN-L, or wrong termination |
 
