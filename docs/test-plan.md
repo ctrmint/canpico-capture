@@ -26,7 +26,7 @@ the 29-bit flag, each fail a test.
 |---|---|---|---|
 | **Live recording on the bench** | The CANPico on a bus with the dash, `--bench-beacon`, and the dash polling | The pcap shows the dash's read requests, `0x0CBE1101` only. `mbetool can-summary` reads it | To do |
 | **The car's rate** | Record a second node replaying a car capture at its recorded rate (about 400 frames a second) | Every frame recorded (the counts match the replay), no USB backlog | To do |
-| **In the car, listen-only** | The logger project's ADR 0009 stage 1, with Easimap reading | The ECU's broadcast and Easimap's traffic, and no frames from the dash. The CANPico's error counters stay at 0 | To do |
+| **In the car, listen-only** | The logger project's ADR 0009 stage 1, with Easimap reading | The ECU's broadcast and Easimap's traffic, and no frames from the dash. The CANPico's error counters stay at 0 | **Done in part, 2026-11-27.** At the 420R's OBD port with Easimap reading, it recorded the ECU's broadcast and Easimap's requests and replies, about 550 frames a second, and `mbetool can-summary` read the file. The dash wasn't on the bus, and the error counters weren't noted, so those two points are still to show |
 | **Always offline afterwards** | Ctrl-C, `--seconds`, and pulling the USB cable mid-recording | A later recording starts cleanly. With USB pulled, the board restarts with CAN off | To do |
 
 Keep the evidence (`can-summary` output, counts, the controller's status) with the

@@ -52,4 +52,5 @@ make venv                                   # once: a local Python with pyserial
 
 - **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap, and reads the pcap back.
 - **The same CANPico** has replayed recorded traffic into the dash and captured the dash's read requests on the bench, using simpler scripts.
-- **This tool hasn't yet recorded a live bus.** That's the first check in the [test plan](docs/test-plan.md).
+- **It has recorded a live bus:** on 2026-11-27, a Caterham 420R's bus at the OBD port, listen-only, with Easimap reading. The other hardware checks are listed in the [test plan](docs/test-plan.md).
+- **Changes** are listed in [CHANGELOG.md](CHANGELOG.md).
