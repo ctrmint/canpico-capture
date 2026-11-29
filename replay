@@ -1,0 +1,7 @@
+#!/bin/sh
+# Replays a recording through the CANPico: BENCH ONLY, it transmits. Uses this folder's
+# .venv (make venv) when it exists, otherwise python3. Same options as canpico_replay.py.
+here="$(cd "$(dirname "$0")" && pwd)"
+py="$here/.venv/bin/python"
+[ -x "$py" ] || py=python3
+exec "$py" "$here/canpico_replay.py" "$@"

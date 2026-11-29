@@ -74,6 +74,38 @@ This follows the logger project's ADR 0009: staged, parked tests.
 - **From stage 3,** the recording shows each read request the dash sends, on `0x0CBE1101`. It's an independent record of what reached the bus.
 - **Never use `--bench-beacon` on the car.**
 
+## Replaying a recording (bench only)
+
+`./replay` plays a recording back through the CANPico at its recorded timing, so a dash
+or a CAN node on the bench gets real traffic. **It transmits every frame, so it never goes
+on a car.** It refuses to run without `--bench`.
+
+```bash
+./replay --bench car.pcap                              # the whole recording, as recorded
+./replay --bench --id 0x0CBB0001 --loop car.pcap       # just the broadcast, round and round
+./replay --bench --start 10 --seconds 30 --speed 2 car.log
+```
+
+- **Formats:** pcap and pcapng (`LINKTYPE_CAN_SOCKETCAN`, as `./capture`, candump and
+  Wireshark write them), `candump -L` logs, and the CSV from `mbetool can-dump`.
+- **Wiring:** the CANPico **straight to the device under test**, CAN-H to CAN-H, CAN-L to
+  CAN-L, and a ground, as for test A in the logger project. There must be one or two
+  terminators on that short bus: JP1, the device's own, or both.
+- **Something must acknowledge the frames.** Use the dash with acknowledging on (`can ack on`,
+  or SETUP > CAN's POLL), or a CAN node in an acknowledging mode. Otherwise the controller
+  resends its first frame endlessly, and the replay reports skipped frames.
+- **While it plays,** it shows frames handed over, sent and skipped. **At the end:** the
+  totals, the CANPico's error counters, and that it's offline.
+- **Remote frames** are counted and left out; error frames and CAN FD lines are dropped.
+- **Recordings stay where they are.** Replay a reference capture from its own folder; never
+  copy one into this repository.
+
+| You see | Likely cause |
+|---|---|
+| Skipped frames, the transmit error counter (TEC) at 128 or more | Nothing acknowledged: turn acknowledging on in the device, or check the wiring and termination |
+| A few skipped frames at a very high rate | The recording is faster than the bus can carry at this bitrate: check `--bitrate` and `--speed` |
+| "No frames to play with those options" | The `--id`, `--start` or `--seconds` choice left nothing |
+
 ## Checking a capture
 
 ```bash

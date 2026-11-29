@@ -13,4 +13,6 @@ that changes it, then the issues that quote it.
 | `CAP-05` | Always leave the CANPico offline when recording stops, whether by Ctrl-C, after `--seconds`, or after an error. Never write to the board's flash. | #1 |  |
 | `CAP-06` | Treat recordings as private vehicle data: never commit them (`.gitignore`), and say so at the end of every recording. | #1 |  |
 | `CAP-07` | Optionally write a `candump -L` style text log of the same frames. | #1 |  |
+| `CAP-08` | Replay a recording (pcap, pcapng, `candump -L`, or `mbetool can-dump` CSV) through the CANPico at its recorded timing, with a speed factor, a time window, ID filters and looping. Classical data frames only. | #7 | ADR 0002 |
+| `CAP-09` | Replay transmits, so it runs only with `--bench`, warns every time, never waits on a full transmit queue (it skips and counts), reports what it sent and skipped, and always leaves the CANPico offline. | #7 | ADR 0002 |
 | `TEST-01` | Test the laptop side end to end without hardware, with made-up frames only, never a recording of a real car. Confirm on hardware as in the test plan. | #1 |  |
