@@ -18,6 +18,7 @@ dev = [
 
 [project.scripts]
 canpico-capture = "canpico_capture:main"
+canpico-replay = "canpico_replay:main"
 
 [tool.setuptools]
-py-modules = ["canpico_capture"]
+py-modules = ["canpico_capture", "canpico_replay"]

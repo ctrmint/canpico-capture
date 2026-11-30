@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`./replay` (bench only):** plays a recording back through the CANPico at its recorded
+  timing, into a dash or a CAN node on the bench (#7, CAP-08, CAP-09, ADR 0002).
+  - Reads pcap, pcapng, `candump -L` logs and `mbetool can-dump` CSV.
+  - `--speed`, `--start`, `--seconds`, `--id` and `--loop`.
+  - Refuses to run without `--bench`, warns every time, skips rather than waits on a full
+    transmit queue, and always leaves the CANPico offline.
+  - It's the 2026-11-27 replay rig made into a tested command.
+
 ## 1.0 (2026-11-28)
 
 The first release.

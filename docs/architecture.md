@@ -34,6 +34,24 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 Text lines are easy to read and debug, and fast enough for the car's traffic:
 about 400 frames a second, roughly 12 KB/s over USB.
 
+## Replay (`canpico_replay.py`, bench only)
+
+The same idea in the other direction. The script uploads a small replayer through the raw
+REPL, which sets the controller to normal mode and reads one line per frame from USB:
+
+| Line | Direction | Meaning |
+|---|---|---|
+| `READY` | CANPico to laptop | The replayer is running |
+| `T <id hex> <ext 0/1> <data hex>` | Laptop to CANPico | Send this frame now, if there's room in the transmit queue; otherwise count it as skipped |
+| `END` | Laptop to CANPico | Stop |
+| `S <sent> <skipped> <controller status>` | CANPico to laptop | Once a second while frames arrive, and at the end |
+| `OFFLINE` | CANPico to laptop | The controller is offline (its `finally` block, also after Ctrl-C) |
+
+- **Timing is kept on the laptop.** Each line is written when its frame's time comes,
+  relative to the first frame and scaled by `--speed`, in small batches.
+- **The CANPico never waits:** `send_frame` is called only when `get_send_space()` is above
+  0. A send that waited on a full queue was what hung the first version of the rig.
+
 ## Timestamps
 
 - **Where they come from:** the controller's free-running **32-bit microsecond** counter, so frame timing doesn't depend on USB.
