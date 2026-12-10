@@ -63,7 +63,7 @@ are in [docs/using-it.md](docs/using-it.md).
 
 ## Status
 
-- **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap, and reads the pcap back.
+- **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap, and reads the pcap back. GitHub runs it only when started by hand (Actions > tests > Run workflow), to save its minutes (#12), so run it before each pull request and say in it what it reported.
 - **The same CANPico** has replayed recorded traffic into the dash and captured the dash's read requests on the bench, using simpler scripts. `./replay` is those scripts made into a tested command; its own hardware check is in the test plan.
 - **It has recorded a live bus:** on 2026-11-27, a Caterham 420R's bus at the OBD port, listen-only, with Easimap reading. The other hardware checks are listed in the [test plan](docs/test-plan.md).
 - **Changes** are listed in [CHANGELOG.md](CHANGELOG.md).

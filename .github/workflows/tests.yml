@@ -1,8 +1,10 @@
+# Runs only when started by hand (Actions > tests > Run workflow), to save GitHub Actions minutes
+# (the owner, 2026-12-10, #12). Run `make test` locally before each pull request instead: it is
+# what this runs.
 name: tests
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   pytest:
