@@ -92,18 +92,32 @@ on a car.** It refuses to run without `--bench`.
   CAN-L, and a ground, as for test A in the logger project. There must be one or two
   terminators on that short bus: JP1, the device's own, or both.
 - **Something must acknowledge the frames.** Use the dash with acknowledging on (`can ack on`,
-  or SETUP > CAN's POLL), or a CAN node in an acknowledging mode. Otherwise the controller
-  resends its first frame endlessly, and the replay reports skipped frames.
-- **While it plays,** it shows frames handed over, sent and skipped. **At the end:** the
-  totals, the CANPico's error counters, and that it's offline.
+  or SETUP > CAN's POLL), or a CAN node in an acknowledging mode (`can ack on` on
+  caterham-can-node). Otherwise the controller resends its first frame endlessly: after 6 s
+  of that, the replay stops and says so. A CAN node acknowledges only once its bitrate search
+  has found the bus, which can take about 4 s, so a few skipped frames at the start are normal.
+- **`--seconds` is a stretch of the recording, not a run time:** `--start 10 --seconds 30`
+  plays the recording's 10th to 40th second. With `--loop`, that stretch plays again and
+  again until it's stopped.
+- **While it plays,** it shows frames handed over, sent (acknowledged on the bus), skipped and
+  late. **At the end:** the totals, the CANPico's error counters, and that it's offline.
+- **Stopping it:** Ctrl-C, or SIGTERM or SIGHUP, also when it was started in the background.
+  It stops sending, and the CANPico goes offline. If the laptop side dies some other way
+  (`kill -9`, a crash), the CANPico goes offline by itself 2 s later.
+- **Speed:** up to about 1,000 frames a second. The 420R's broadcast is 50 a second, and the
+  whole bus with Easimap polling about 400. Frames beyond what the CANPico can take over USB
+  are dropped as late, never sent late.
+- **The recorded order is kept,** whatever the IDs.
 - **Remote frames** are counted and left out; error frames and CAN FD lines are dropped.
 - **Recordings stay where they are.** Replay a reference capture from its own folder; never
   copy one into this repository.
 
 | You see | Likely cause |
 |---|---|
-| Skipped frames, the transmit error counter (TEC) at 128 or more | Nothing acknowledged: turn acknowledging on in the device, or check the wiring and termination |
-| A few skipped frames at a very high rate | The recording is faster than the bus can carry at this bitrate: check `--bitrate` and `--speed` |
+| "Stopped: nothing on the bus acknowledged a frame for 6 s", TEC at 128 or more | Nothing acknowledged: turn acknowledging on in the device, or check the wiring and termination |
+| Skipped frames at the start, then none | The device was still finding the bitrate. Normal for a CAN node |
+| Skipped frames at a very high rate | The recording is faster than the bus can carry at this bitrate: check `--bitrate` and `--speed` |
+| Late frames | The recording is faster than the CANPico can take over USB (about 1,000 frames a second): lower `--speed`, or replay fewer IDs with `--id` |
 | "No frames to play with those options" | The `--id`, `--start` or `--seconds` choice left nothing |
 
 ## Checking a capture

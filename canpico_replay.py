@@ -14,12 +14,18 @@ frames only: remote frames are counted and left out.
 
 **Something on the bus must acknowledge the frames:** the dash with acknowledging on, or a
 CAN node in an acknowledging mode. Otherwise the controller resends its first frame
-endlessly, the transmit queue fills, and the replay skips frames (it never waits) and
-reports how many. The CANPico is always left offline at the end, as the recorder leaves it.
+endlessly; the replay stops after 6 s of that and says so.
+
+**The CANPico is always left offline:** at the end, on Ctrl-C, SIGTERM or SIGHUP, on an
+error, and if this side dies: the board goes offline by itself when it hears nothing from
+the laptop for 2 s. It never waits: frames the controller has no room for are skipped,
+and frames the CANPico can't take in time over USB are dropped as late, all counted.
 
 Needs Python 3.8+ and pyserial.
 """
 import argparse
+import os
+import signal
 import struct
 import sys
 import time
@@ -28,38 +34,56 @@ import serial
 
 from canpico_capture import PROFILES, find_port, stop
 
-# Runs on the CANPico. Lines in:  T id ext datahex | END.  Lines out:  READY | S sent skipped status | OFFLINE
+# Runs on the CANPico (#10, #11). Lines in:  B <hex of 19-byte CANFrame.from_bytes records>,
+# K (keep-alive), END.  Lines out:  READY, S queued sent skipped bad status (every 0.5 s),
+# OFFLINE end|quiet.  'sent' counts transmit events: frames that went out and were acknowledged.
+# The FIFO queue keeps the recorded order. With no line for QUIET_MS, it goes offline by itself.
 REPLAY_CODE = r"""
-from rp2 import CAN, CANFrame, CANID
-import sys, utime, ubinascii
+from rp2 import CAN, CANFrame
+import sys, utime, ubinascii, uselect
 c = CAN(profile=CAN.{profile}, mode=CAN.NORMAL)
 w = sys.stdout.write
-n = 0
-skipped = 0
-st = utime.ticks_ms()
+rd = sys.stdin.readline
+pl = uselect.poll()
+pl.register(sys.stdin, uselect.POLLIN)
+queued = sent = skipped = bad = 0
+why = 'end'
+last = st = utime.ticks_ms()
 w('READY\n')
 try:
     while True:
-        line = sys.stdin.readline()
-        if not line or line.startswith('END'):
-            break
-        p = line.split()
-        if len(p) < 3 or p[0] != 'T':
-            continue
-        if c.get_send_space() > 0:
-            c.send_frame(CANFrame(CANID(int(p[1], 16), extended=p[2] == '1'),
-                                  data=ubinascii.unhexlify(p[3]) if len(p) > 3 else b''))
-            n += 1
-        else:
-            skipped += 1
+        if pl.poll(20):
+            line = rd()
+            last = utime.ticks_ms()
+            if line[:1] == 'B':
+                try:
+                    fs = CANFrame.from_bytes(ubinascii.unhexlify(line[2:].strip()))
+                except (ValueError, TypeError):
+                    bad += 1
+                    fs = []
+                room = c.get_send_space(fifo=True)
+                if len(fs) > room:
+                    skipped += len(fs) - room
+                    fs = fs[:room]
+                if fs:
+                    c.send_frames(fs, fifo=True)
+                    queued += len(fs)
+            elif not line or line[:3] == 'END':
+                break
+        sent += len(c.recv_tx_events())
         now = utime.ticks_ms()
-        if utime.ticks_diff(now, st) >= 1000:
+        if utime.ticks_diff(now, last) >= {quiet_ms}:
+            why = 'quiet'
+            break
+        if utime.ticks_diff(now, st) >= 500:
             st = now
-            w('S %d %d %s\n' % (n, skipped, c))
-    w('S %d %d %s\n' % (n, skipped, c))
+            w('S %d %d %d %d %s\n' % (queued, sent, skipped, bad, c))
+    utime.sleep_ms(20)
+    sent += len(c.recv_tx_events())
+    w('S %d %d %d %d %s\n' % (queued, sent, skipped, bad, c))
 finally:
     c = CAN(mode=CAN.OFFLINE)
-    w('OFFLINE\n')
+    w('OFFLINE %s\n' % why)
 """
 
 CAN_EFF_FLAG = 0x80000000
@@ -67,6 +91,15 @@ CAN_RTR_FLAG = 0x40000000
 CAN_ERR_FLAG = 0x20000000
 LINKTYPE_CAN_SOCKETCAN = 227
 WARNING = "*** BENCH ONLY: replay TRANSMITS every frame on the bus. Never connect the CANPico to a car for this. ***"
+QUIET_MS = 2000      # the replayer goes offline after this long without a line from the laptop
+KEEPALIVE = 0.5      # so the laptop writes at least this often
+BACKLOG = 3840       # bytes still on their way before the link counts as busy: more than three of the
+                     # USB serial driver's write buffers (it counts each in use as 1280 bytes)
+LATE = 0.05          # seconds behind its time before a frame is dropped as late rather than sent
+PER_LINE = 16        # frames in one line at most
+END_WAIT = 3.0       # seconds to wait for OFFLINE after END, and again after Ctrl-C
+NO_ACK = 6.0         # seconds of queued frames with none sent: nothing acknowledges. A CAN node's
+                     # bitrate search, before it acknowledges, takes up to about 4 s
 
 
 class Frame:
@@ -206,8 +239,35 @@ def select(frames, ids=None, start=0.0, seconds=None):
     return out, remote
 
 
-def line_for(f):
-    return f"T {f.id:x} {1 if f.ext else 0} {f.data.hex()}\n"
+def record_for(f):
+    """A frame as the 19-byte record CANFrame.from_bytes takes: flags (bit 0: remote), DLC,
+    5 unused bytes, a big-endian ID word (bit 29: 29-bit ID; bits 28-18: an 11-bit ID, or a
+    29-bit ID's top 11 bits; bits 17-0: the rest of a 29-bit ID), then 8 data bytes."""
+    word = (1 << 29 | f.id) if f.ext else f.id << 18
+    return struct.pack(">BB5xI", 0, len(f.data), word) + f.data.ljust(8, b"\0")
+
+
+def lines_for(frames):
+    """The replayer's B lines for these frames, PER_LINE at most to a line."""
+    return b"".join(b"B " + b"".join(record_for(f) for f in frames[i:i + PER_LINE]).hex().encode() + b"\n"
+                    for i in range(0, len(frames), PER_LINE))
+
+
+class Stopped(Exception):
+    """Ends a replay early. The message says why; failed marks a fault rather than a request."""
+
+    def __init__(self, why, failed=False):
+        super().__init__(why)
+        self.failed = failed
+
+
+def try_write(s, data):
+    """Write what the port takes now, never waiting (#10): the bytes written. pyserial opens the
+    port non-blocking, but its own write waits, or spins with a zero write_timeout."""
+    try:
+        return os.write(s.fileno(), data)
+    except BlockingIOError:
+        return 0
 
 
 def start_replayer(port, profile):
@@ -218,78 +278,117 @@ def start_replayer(port, profile):
     s.write(b"\x01")                     # raw REPL
     time.sleep(0.3)
     s.read(65536)
-    s.write(REPLAY_CODE.format(profile=profile).encode() + b"\x04")
+    s.write(REPLAY_CODE.format(profile=profile, quiet_ms=QUIET_MS).encode() + b"\x04")
     buf = b""
     end = time.time() + 5
     while b"READY" not in buf and time.time() < end:
         buf += s.read(256)
     if b"READY" not in buf:
-        s.close()
+        stop(s)                          # whatever it was doing, its finally takes the CANPico offline
         sys.exit("The CANPico didn't start the replayer: " + buf.decode("utf-8", "replace")[-300:])
     return s, buf[buf.index(b"READY") + 6:]
 
 
 def parse_status(text, state):
-    """Keep the latest 'S sent skipped status' line; return True once OFFLINE is seen."""
+    """Keep the latest 'S queued sent skipped bad status' line; return True once OFFLINE is seen."""
     for line in text.splitlines():
-        p = line.split(None, 3)
-        if len(p) >= 3 and p[0] == "S" and p[1].isdigit() and p[2].isdigit():
-            state["sent"], state["skipped"] = int(p[1]), int(p[2])
-            state["status"] = p[3] if len(p) > 3 else ""
-        elif line.strip() == "OFFLINE":
-            state["offline"] = True
-    return state.get("offline", False)
+        p = line.split(None, 5)
+        if len(p) >= 5 and p[0] == "S" and all(x.isdigit() for x in p[1:5]):
+            state["queued"], state["sent"], state["skipped"], state["bad"] = map(int, p[1:5])
+            state["status"] = p[5] if len(p) > 5 else ""
+        elif line.startswith("OFFLINE"):
+            state["offline"] = line[7:].strip() or "end"
+    return "offline" in state
 
 
-def play(s, frames, speed, loop, clock=time.monotonic, sleep=time.sleep, show=True):
-    """Write each frame's line when its time comes. Returns the number of frames handed over."""
-    state, pending, handed = {}, b"", 0
-    t_first, shown = frames[0].t, clock()
-    rounds = 0
+def check_ack(state, now):
+    """Raise Stopped when frames have waited NO_ACK seconds with none sent."""
+    sent, waiting = state.get("sent", 0), state.get("queued", 0) - state.get("sent", 0)
+    if waiting <= 0 or sent != state.get("ack_sent"):
+        state["ack_sent"], state["ack_since"] = sent, now
+    elif now - state["ack_since"] >= NO_ACK:
+        raise Stopped(f"Stopped: nothing on the bus acknowledged a frame for {NO_ACK:g} s", failed=True)
+
+
+def play(s, frames, speed, loop, clock=time.monotonic, sleep=time.sleep, show=True, state=None, send=None):
+    """Hand each frame over when its time comes, never waiting: while earlier lines are still on
+    their way to the CANPico, frames that fall due wait and share the next line, and any more
+    than LATE behind their time are dropped as late. Fills and returns state (handed,
+    late, rounds, the replayer's latest counts, and the outbox not yet written); raises Stopped
+    if nothing acknowledges. send(data) writes what the port takes now and returns how much."""
+    send = send or (lambda data: try_write(s, data))
+    state = {} if state is None else state
+    for k in ("handed", "late", "rounds"):
+        state.setdefault(k, 0)
+    state.setdefault("pending", b"")
+    state.setdefault("outbox", b"")
+    t_first = frames[0].t
+    shown = last_write = clock()
+    while True:
+        begin = clock()
+        i = 0
+        while i < len(frames):
+            now = clock()
+            due = (now - begin) * speed
+            j = i
+            while j < len(frames) and frames[j].t - t_first <= due:
+                j += 1
+            k = i                                # frames too far behind to be worth sending
+            while k < j and frames[k].t - t_first < due - LATE * speed:
+                k += 1
+            state["late"] += k - i
+            i = k
+            if state["outbox"]:
+                state["outbox"] = state["outbox"][send(state["outbox"]):]
+            busy = bool(state["outbox"]) or s.out_waiting > BACKLOG
+            if j > i and not busy:               # while busy, due frames wait and share the next line
+                data = lines_for(frames[i:j])
+                state["outbox"] = data[send(data):]
+                state["handed"] += j - i
+                i = j
+                last_write = now
+            elif not busy and now - last_write >= KEEPALIVE:
+                state["outbox"] = b"K\n"[send(b"K\n"):]
+                last_write = now
+            state["pending"] += s.read(s.in_waiting or 0)
+            if b"\n" in state["pending"]:
+                done, _, state["pending"] = state["pending"].rpartition(b"\n")
+                parse_status(done.decode("utf-8", "replace"), state)
+            check_ack(state, now)
+            if show and now - shown >= 1:
+                shown = now
+                print(f"\r{state['handed']} frames handed over · sent {state.get('sent', 0)} · "
+                      f"skipped {state.get('skipped', 0)} · late {state['late']}   ", end="", flush=True)
+            sleep(0.002)                         # frames due meanwhile share the next line
+        state["rounds"] += 1
+        if not loop:
+            return state
+
+
+def finish(s, state):
+    """Ask the replayer to stop and wait for its last status and OFFLINE. If it doesn't answer,
+    interrupt it (Ctrl-C): its finally takes the CANPico offline. Then leave the REPL. True once
+    the CANPico said it's offline."""
+    buf = state.pop("pending", b"")
     try:
-        while True:
-            begin = clock()
-            i = 0
-            while i < len(frames):
-                due = (clock() - begin) * speed
-                out = []
-                while i < len(frames) and frames[i].t - t_first <= due:
-                    out.append(line_for(frames[i]))
-                    i += 1
-                if out:
-                    s.write("".join(out).encode())
-                    handed += len(out)
-                else:
-                    sleep(0.002)
-                pending += s.read(s.in_waiting or 0)
-                if b"\n" in pending:
-                    done, _, pending = pending.rpartition(b"\n")
-                    parse_status(done.decode("utf-8", "replace"), state)
-                if show and clock() - shown >= 1:
-                    shown = clock()
-                    print(f"\r{handed} frames handed over · sent {state.get('sent', 0)} · "
-                          f"skipped {state.get('skipped', 0)}   ", end="", flush=True)
-            rounds += 1
-            if not loop:
-                break
-    except KeyboardInterrupt:
-        pass
-    return handed, rounds, state, pending
-
-
-def finish(s, state, pending):
-    """Ask the replayer to stop, wait for its last status and OFFLINE, and leave the REPL."""
-    s.write(b"END\n")
-    end = time.time() + 5
-    buf = pending
-    while time.time() < end and not parse_status(buf.decode("utf-8", "replace"), state):
-        buf += s.read(1024)
-    if not state.get("offline"):
-        stop(s)                              # Ctrl-C: the replayer's finally takes the CANPico offline
+        s.write(state.pop("outbox", b"") + b"\nEND\n")   # waits at most write_timeout
+        for nudge in (b"", b"\x03"):
+            s.write(nudge)
+            end = time.time() + END_WAIT
+            while time.time() < end and not parse_status(buf.decode("utf-8", "replace"), state):
+                buf += s.read(1024)
+            if "offline" in state:
+                s.write(b"\x02")                # back to the normal REPL
+                return True
         return False
-    s.write(b"\x02")
-    s.close()
-    return True
+    except (serial.SerialException, OSError):
+        return "offline" in state
+    finally:
+        s.close()
+
+
+def _stop_on(signum, frame):
+    raise Stopped(f"Stopped by {signal.Signals(signum).name}")
 
 
 def main(argv=None):
@@ -300,7 +399,9 @@ def main(argv=None):
     ap.add_argument("--bitrate", type=int, default=500000, choices=sorted(PROFILES))
     ap.add_argument("--id", action="append", default=[], help="play only this CAN ID (hex, repeatable)")
     ap.add_argument("--start", type=float, default=0.0, help="start this many seconds into the recording")
-    ap.add_argument("--seconds", type=float, help="play this much of the recording (default: to the end)")
+    ap.add_argument("--seconds", type=float,
+                    help="play this many seconds of the recording, from --start (default: to the end). "
+                         "A stretch of the recording, not a run time: with --loop, it plays again and again")
     ap.add_argument("--speed", type=float, default=1.0, help="playback speed (default 1: as recorded)")
     ap.add_argument("--loop", action="store_true", help="play it again and again until Ctrl-C")
     a = ap.parse_args(argv)
@@ -323,18 +424,57 @@ def main(argv=None):
           f"at {a.bitrate // 1000} kbit/s. Ctrl-C to stop.")
     if remote:
         print(f"  {remote} remote frames left out (classical data frames only)")
-    s, rest = start_replayer(a.port or find_port(), PROFILES[a.bitrate])
-    t_start = time.time()
-    handed, rounds, state, pending = play(s, chosen, a.speed, a.loop)
-    offline = finish(s, state, rest + pending)
-    print(f"\n\n{handed} frames handed over in {time.time() - t_start:.1f} s"
-          f"{f' ({rounds} rounds)' if a.loop else ''}: sent {state.get('sent', '?')}, skipped {state.get('skipped', '?')}")
+    # Stop cleanly on Ctrl-C, SIGTERM and a closed terminal, even when started in the background
+    # (where SIGINT arrives ignored, #11). SIGHUP stays ignored under nohup.
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signals.append(signal.SIGHUP)
+    before = {sig: signal.signal(sig, _stop_on) for sig in signals}
+    state, why, failed = {}, None, False
+    try:
+        try:
+            s, rest = start_replayer(a.port or find_port(), PROFILES[a.bitrate])
+        except Stopped as e:
+            sys.exit(f"{e} while the replayer started. If it had started, the CANPico goes offline by itself "
+                     f"within {QUIET_MS // 1000} s.")
+        state["pending"] = rest
+        t_start = time.time()
+        try:
+            play(s, chosen, a.speed, a.loop, state=state)
+        except Stopped as e:
+            why, failed = str(e), e.failed
+        except (serial.SerialException, OSError) as e:
+            why, failed = f"Stopped: lost the CANPico ({e})", True
+        finally:
+            for sig in signals:
+                signal.signal(sig, signal.SIG_IGN)  # a second Ctrl-C mustn't cut the stop short
+            offline = finish(s, state)
+    finally:
+        for sig, h in before.items():
+            signal.signal(sig, h)
+    rounds = f" ({state['rounds']} rounds)" if a.loop else ""
+    print(f"\n\n{state['handed']} frames handed over in {time.time() - t_start:.1f} s{rounds}: "
+          f"sent {state.get('sent', '?')}, skipped {state.get('skipped', '?')}, late {state['late']}")
     if state.get("status"):
         print(f"  CANPico at the end: {state['status']}")
-    if state.get("skipped"):
-        print("  Skipped frames found the transmit queue full: usually nothing on the bus acknowledged them. "
-              "Turn acknowledging on in the dash or node, or check the wiring and termination.")
-    print("  The CANPico is offline." if offline else "  Stopped the CANPico with Ctrl-C; check it's offline before rewiring.")
+    if why:
+        print(f"  {why}.")
+    if (why or "").startswith("Stopped: nothing") or state.get("skipped"):
+        print("  Nothing acknowledged the frames, or not fast enough: turn acknowledging on in the dash or node "
+              "(can ack on), or check the wiring and termination. Skipped frames found the transmit queue full.")
+    if state["late"]:
+        print("  Late frames: the CANPico couldn't take them over USB as fast as the recording needs. "
+              "Try a lower --speed.")
+    if state.get("bad"):
+        print(f"  {state['bad']} lines reached the CANPico damaged and were dropped.")
+    if offline:
+        print("  The CANPico is offline.")
+    else:
+        failed = True
+        print(f"  The CANPico didn't confirm it's offline. It goes offline by itself {QUIET_MS // 1000} s after "
+              "the laptop stops talking to it; check before rewiring.")
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
