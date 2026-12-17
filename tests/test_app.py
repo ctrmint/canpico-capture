@@ -36,7 +36,7 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
 import canpico_app.record_page as record_page  # noqa: E402
-from canpico import board, create, ecu, safety  # noqa: E402
+from canpico import board, create, ecu, safety, scenario  # noqa: E402
 from canpico.files import Frame, load_frames  # noqa: E402
 from canpico_app.app import App  # noqa: E402
 from test_app_core import quiet_records  # noqa: E402
@@ -531,3 +531,97 @@ def test_stop_ends_the_simulator_offline(win):
     assert spin(lambda: win.badge.get_label() == "Offline")
     assert not page.running and page.button.get_label() == "Simulate" and not page.button.get_sensitive()
     assert not win.conn.armed and FakeSim.last.closed
+
+
+# Scenarios (CAP-19, #28).
+
+def a_scenario(tmp_path, name, text):
+    p = tmp_path / name
+    p.write_text(text)
+    return str(p)
+
+
+def test_scenarios_lists_the_starter_set_and_runs_one_that_listens(win, tmp_path, monkeypatch):
+    page = win.scenarios_page
+    assert page.folder == str(tmp_path / "recordings" / "reports")
+    names = [os.path.basename(p) for p, _ in page.items]
+    assert names == ["acknowledged.scenario", "busy-bus.scenario", "node-polling.scenario", "quiet-bus.scenario"]
+    assert page.current().title == "Made-up frames acknowledged" and page.kind_row.get_title() == "Bench only"
+    page.select(names.index("quiet-bus.scenario"))
+    assert page.kind_row.get_title() == "Listens only" and page.needs_row.get_subtitle().startswith("a CAN node")
+    assert [r.get_title() for r in page.step_rows] == ["1. Listen for 10 s"]
+    assert not page.button.get_sensitive() and page.button.get_visible()            # offline: greyed
+    page.add_file(a_scenario(tmp_path, "short.scenario",
+                             "Title: Short\nNeeds: a quiet bus\nlisten 0.3 s\n  expect heard = 0\nwait 0.2 s\n"))
+    assert page.current().title == "Short" and len(page.step_rows) == 2
+    FakeCANPico.records = []
+    connect(win)
+    assert spin(lambda: page.button.get_sensitive()) and not win.conn.armed      # no arming to listen
+    page.toggle()
+    assert spin(lambda: page.running and page.button.get_label() == "Stop scenario")
+    assert not page.list.get_sensitive() and not win.replay_page.button.get_sensitive()
+    seen = []
+    assert spin(lambda: seen.append(win.badge.get_label()) or (not page.running and seen[-1] == "Listen only"), 10)
+    assert "Idle" in seen                                                         # the wait: offline between steps
+    assert page.state_row.get_title() == "Passed"
+    assert [r.result.get_label() for r in page.step_rows] == ["Passed", "Passed"]
+    assert page.step_rows[0].get_subtitle() == "heard = 0: got 0"
+    md = page.last_paths[0]
+    assert os.path.exists(md) and page.report_row.get_subtitle() == os.path.basename(md)
+    assert page.open_report.get_sensitive() and "# Short: passed" in open(md).read()
+
+
+def test_a_scenario_that_transmits_waits_for_bench_mode(win, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario, "LISTEN", 0.2)
+    page = win.scenarios_page
+    page.add_file(a_scenario(tmp_path, "send.scenario", "Title: Send\nsend for 1.5 s\n  frame 18FF0001 21 every 10 ms\n"
+                                                         "  expect sent = all\nlisten 0.2 s\n"))
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    real_sleep(0.25)
+    spin(timeout=0.1)
+    assert page.kind_row.get_title() == "Bench only" and not page.button.get_sensitive()    # not armed
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: page.button.get_sensitive())
+    page.toggle()
+    assert spin(lambda: win.badge.get_label() == "Transmitting", 5)
+    assert spin(lambda: page.state_row.get_subtitle().startswith("handed over"), 3)        # the counts as it sends
+    assert not win.simulate_page.button.get_sensitive() and not win.create_page.send.get_sensitive()
+    win.activate_action("win.record", None)
+    assert win.last_refusal == "Running a scenario"
+    assert spin(lambda: not page.running, 10) and page.state_row.get_title() == "Passed"
+    assert spin(lambda: win.badge.get_label() == "Listen only") and win.conn.armed
+    assert len(FakeReplayer.last.frames) == 150
+
+
+def test_stop_scenario_and_stop(win, tmp_path):
+    page = win.scenarios_page
+    page.add_file(a_scenario(tmp_path, "long.scenario", "Title: Long\nlisten 30 s\nlisten 1 s\n"))
+    page.add_file(a_scenario(tmp_path, "bad.scenario", "Title: Bad\nlisten\n"))
+    bad = [os.path.basename(p) for p, _ in page.items].index("bad.scenario")
+    row = page.list.get_row_at_index(bad)
+    assert not row.get_sensitive() and "Line 2: a time is missing" in row.get_subtitle()
+    assert page.current() is None and not page.button.get_sensitive()        # the unreadable one: nothing to run
+    page.select([os.path.basename(p) for p, _ in page.items].index("long.scenario"))
+    FakeCANPico.records = []
+    connect(win)
+    page.toggle()
+    assert spin(lambda: page.step_rows[0].result.get_label() == "Running")
+    page.toggle()                                                        # Stop scenario: listening again
+    assert spin(lambda: not page.running and win.badge.get_label() == "Listen only", 5)
+    assert page.state_row.get_title() == "Stopped" and page.step_rows[1].result.get_label() == "Not run"
+    assert page.step_rows[0].result.get_label() == "Stopped"                    # cut short, not failed
+    page.toggle()
+    assert spin(lambda: page.running)
+    win.activate_action("win.stop", None)                                # Stop: offline
+    assert spin(lambda: win.badge.get_label() == "Offline", 5)
+    assert not page.running and page.state_row.get_title() == "Stopped" and not page.button.get_sensitive()
+
+
+def test_reports_stay_out_of_the_clone(win):
+    page = win.scenarios_page
+    page.set_folder(str(ROOT / "reports"))
+    assert win.last_refusal == "Choose a folder outside the repository" and "recordings" in page.folder
+

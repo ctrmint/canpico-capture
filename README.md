@@ -36,8 +36,8 @@ make venv                                   # once: a local Python with pyserial
 
 ## The desktop app
 
-`./canpico-app` watches, records and replays a bus in a window, makes up frames, and simulates
-the ECU, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
+`./canpico-app` watches, records and replays a bus in a window, makes up frames, simulates
+the ECU and runs test scenarios, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
 listen-only, and the header always shows whether the CANPico is listening, acknowledging or
 transmitting. Replaying, sending and simulating need bench mode, armed for each connection. On the ECU's request ID, only read
 requests are ever sent. Details are in
@@ -67,6 +67,18 @@ variables caterham-can-node polls (its `tools/ecu_sim.py` calls this). It refuse
 `--bench`, goes offline at once if another ECU's traffic appears, and leaves the CANPico offline.
 Details are in [docs/using-it.md](docs/using-it.md#a-simulated-ecu-bench-only).
 
+## Test scenarios
+
+```bash
+./scenario list                                    # the starter set
+./scenario run --bench scenarios/acknowledged.scenario
+```
+
+Text files of steps that listen, acknowledge, send made-up frames or simulate the ECU, with checks
+on what each counts, and a Markdown and a JSON report of every run. Made-up data only. One that
+transmits needs `--bench` (or bench mode in the app). Details are in
+[docs/scenarios.md](docs/scenarios.md).
+
 `--bitrate` takes 125000, 250000, 500000 (the default) or 1000000.
 
 ## Private data
@@ -80,6 +92,7 @@ Details are in [docs/using-it.md](docs/using-it.md#a-simulated-ecu-bench-only).
 | Document | What's in it |
 |---|---|
 | [docs/using-it.md](docs/using-it.md) | Connecting on the bench and the car, termination (JP1), recording, replaying and simulating the ECU on the bench, checking a capture, troubleshooting |
+| [docs/scenarios.md](docs/scenarios.md) | Test scenarios: the format, the starter set, the reports |
 | [docs/architecture.md](docs/architecture.md) | How it works: the recorder on the CANPico, the line protocol, the pcap format, timestamps |
 | [docs/requirements.md](docs/requirements.md) | The requirements, with IDs |
 | [docs/test-plan.md](docs/test-plan.md) | Host tests, bench and car checks |

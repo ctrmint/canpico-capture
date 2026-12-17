@@ -27,6 +27,7 @@ ACCELS = {
     "win.page-replay": ["<Alt>4"],
     "win.page-create": ["<Alt>5"],
     "win.page-simulate": ["<Alt>6"],
+    "win.page-scenarios": ["<Alt>7"],
     "window.close": ["<Control>w"],
     "app.quit": ["<Control>q"],
 }

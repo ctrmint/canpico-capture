@@ -1,15 +1,17 @@
-"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-15, CAP-16): listening, replay and simulator
-sessions run one after another in a worker thread, never the UI's; arming and the car guard before anything
-transmits; Stop; and always offline at the end.
+"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-15, CAP-16, CAP-19): listening, replay,
+simulator and scenario sessions run one after another in a worker thread, never the UI's; arming
+and the car guard before anything transmits; Stop; and always offline at the end.
 
 It needs no GTK. post(fn, *args) runs fn where the UI wants it (the app passes GLib.idle_add);
 the listener's methods are called through it:
 
-- state(state, reason): offline, starting, listen, ack, transmitting or stopping, and why it
-  changed (None, or a sentence for people);
+- state(state, reason): offline, starting, listen, ack, transmitting, idle (a scenario's wait,
+  the board offline between steps) or stopping, and why it changed (None, or a sentence for
+  people);
 - event(event): the session's events (canpico.recorder's Started, Progress, RecordingStarted,
   RecordingStopped, RecordingFailed; for a replay, ReplayStarted, canpico.replayer's Progress,
-  and ReplayEnded; for the simulator, SimStarted, canpico.simulator's Progress, and SimEnded);
+  and ReplayEnded; for the simulator, SimStarted, canpico.simulator's Progress, and SimEnded;
+  for a scenario, ScenarioStarted, canpico.scenario's events, and ScenarioEnded);
 - armed(armed): bench mode armed or disarmed.
 """
 from __future__ import annotations
@@ -19,13 +21,16 @@ import threading
 from dataclasses import dataclass
 
 from . import ecu, recorder, replayer, simulator
+from . import scenario as scenarios
 from .board import BoardError
 from .monitor import Monitor
 from .safety import ECU_SEEN, LISTEN, Arming, CarGuard, Refused
 from .stopping import Stop
 
 STATE_NAMES = {"offline": "Offline", "starting": "Starting", "listen": "Listen only", "ack": "Acknowledging",
-               "transmitting": "Transmitting", "stopping": "Stopping"}
+               "transmitting": "Transmitting", "idle": "Idle", "stopping": "Stopping"}
+STEP_STATES = {"listen": "listen", "acknowledge": "ack", "send": "transmitting", "simulate": "transmitting",
+               "wait": "idle"}
 _ids = itertools.count(1)
 
 
@@ -74,6 +79,28 @@ class SimStarted:
 class SimEnded:
     job: SimJob
     result: simulator.Result
+
+
+@dataclass
+class ScenarioJob:
+    """A test scenario (CAP-19): its steps in turn, then its report in folder."""
+    scenario: scenarios.Scenario
+    folder: str
+    firmware: str | None = None        # the board's banner, for the report
+    what: str = "Scenario"
+
+
+@dataclass
+class ScenarioStarted:
+    job: ScenarioJob
+
+
+@dataclass
+class ScenarioEnded:
+    job: ScenarioJob
+    report: scenarios.Report
+    paths: tuple | None                # (Markdown, JSON), or None if they couldn't be written
+    error: str | None = None           # why they couldn't
 
 
 NO_ACK = LISTEN            # seconds with nothing acknowledged before a replay or the simulator stops
@@ -233,6 +260,25 @@ class Connection:
             self.beaconing = False
         self._switch(("simulate", job))
 
+    def run_scenario(self, job):
+        """Run a scenario (a ScenarioJob), write its report, then go back to listening. One that
+        transmits is refused as replay() is, and each of its steps that transmits is guarded the
+        same way (canpico.scenario); one that only listens needs no arming."""
+        if not self.connected:
+            raise Refused("Not connected")
+        sc = job.scenario
+        if sc.transmits:
+            self.arming.check(self.id)
+        if self.session is not None and self.session.recording is not None:
+            raise Refused("Recording")
+        if self.job_word:
+            raise Refused(self.job_word)
+        if sc.transmits:
+            self.guard.check_start()
+        if self.beaconing:
+            self.beaconing = False
+        self._switch(("scenario", job))
+
     def sim_settings(self, delay_ms, unanswered):
         """Change the simulator's answer delay and unanswered share while it runs."""
         job = self._job
@@ -255,12 +301,17 @@ class Connection:
         return isinstance(self._job, SimJob)
 
     @property
+    def scenario_running(self):
+        return isinstance(self._job, ScenarioJob)
+
+    @property
     def job_word(self):
-        """Replaying, Simulating, or None: why something else is refused."""
-        return "Replaying" if self.replaying else "Simulating" if self.simulating else None
+        """Replaying, Simulating, Running a scenario, or None: why something else is refused."""
+        return ("Replaying" if self.replaying else "Simulating" if self.simulating
+                else "Running a scenario" if self.scenario_running else None)
 
     def end_replay(self):
-        """Stop a replay or the simulator and go back to listening (Stop goes offline)."""
+        """Stop a replay, the simulator or a scenario and go back to listening (Stop goes offline)."""
         if self._job is not None and self.connected:
             self._switch((self.mode, False))
 
@@ -330,8 +381,9 @@ class Connection:
                         break
                     self._session_stop = Stop()
                 mode, beacon = nxt
-                if mode in ("replay", "simulate"):
-                    reason, carry_on = (self._replay if mode == "replay" else self._simulate)(beacon)
+                if mode in ("replay", "simulate", "scenario"):
+                    reason, carry_on = {"replay": self._replay, "simulate": self._simulate,
+                                        "scenario": self._scenario}[mode](beacon)
                     if carry_on:
                         continue
                     break
@@ -428,6 +480,61 @@ class Connection:
             job.sim = None
             self._job = None
         return self._after(result, SimEnded(job, result))
+
+    def _scenario(self, job):
+        """Run a scenario, write its report: then as _replay. A failed check isn't a fault: it goes
+        back to listening; a fault (a step that couldn't run, or the board not saying offline)
+        goes offline, and the ECU's traffic gives listen-only, disarmed."""
+        self._job = job
+        self.monitor.not_listening()
+        self.post(self.listener.event, ScenarioStarted(job))
+
+        def progress(e):
+            state = None
+            if isinstance(e, scenarios.Guarding):
+                state = "listen"
+            elif isinstance(e, scenarios.StepStarted):
+                state = STEP_STATES[e.step.kind]
+            elif isinstance(e, scenarios.StepEnded) and e.outcome.counts.get("tec") is not None:
+                c = e.outcome.counts
+                self.monitor.status_line(f"CAN(TEC={c['tec']}, REC={c['rec']})")
+            if state is not None:
+                self.state = state
+                self.post(self.listener.state, state, None)
+            self.post(self.listener.event, e)
+        try:
+            report = scenarios.Run(job.scenario, self.port, bitrate=self.bitrate, stop=self._session_stop,
+                                   on_event=progress, firmware=job.firmware, version=scenarios.version()).run()
+        finally:
+            self._job = None
+        switching = self._session_stop.reason == "Switching"
+        if report.result == "stopped":
+            report.why = "Stopped."                  # Stop scenario, or Stop: not "Switching"
+        paths = error = None
+        try:
+            paths = scenarios.write_report(report, job.folder)
+        except OSError as e:
+            error = f"The report couldn't be written: {e.strerror or e}"
+        self.post(self.listener.event, ScenarioEnded(job, report, paths, error))
+        with self.lock:
+            planned = self._next is not None
+            stopped = self._session_stop.requested and not switching
+        if report.why == ECU_SEEN:
+            self._disarm()
+            self.mode = "listen"
+            with self.lock:
+                self._next = ("listen", False)
+            self._set_state("starting", ECU_SEEN)
+            return ECU_SEEN, True
+        if report.result == "failed" and report.why:
+            return report.why, False
+        if stopped and not planned:
+            return report.why, False
+        if not planned:
+            with self.lock:
+                self._next = (self.mode, False)
+        self._set_state("starting", None)
+        return None, True
 
     def _after(self, result, ended):
         """After a replay or the simulator: (reason, carry on)."""

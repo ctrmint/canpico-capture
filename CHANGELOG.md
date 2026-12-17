@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Test scenarios (#28, CAP-19):** text files of steps that listen, acknowledge, send made-up
+  frames or simulate the ECU, with checks on what each counts (`docs/scenarios.md`).
+  - **`./scenario list`, `check` and `run`,** and a **Scenarios** page in the app: each step's
+    state and checks as they come, and the result.
+  - **A starter set:** a quiet bus, made-up frames acknowledged, a busier bus, and a node's
+    polling answered by the simulated ECU.
+  - **Every run writes a Markdown and a JSON report,** with the scenario's SHA-256, the
+    CANPico's firmware and canpico-capture's version, but never the port's path.
+  - **Guarded as the rest:** one that transmits needs `--bench` or bench mode, and listens for
+    2 s without the ECU's traffic before each step that transmits.
 - **The simulated ECU, here (#26, CAP-15):** moved from caterham-can-node's `tools/ecu_sim.py`,
   which now calls it.
   - **`./simulate --bench`** and a **Simulate** page in the app: the 420R's broadcast (measured)

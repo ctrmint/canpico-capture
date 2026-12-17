@@ -16,7 +16,7 @@ import serial
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
-from canpico import board, connection, create, ecu, monitor, recorder, recording, safety, simulator  # noqa: E402
+from canpico import board, connection, create, ecu, monitor, recorder, recording, safety, scenario, simulator  # noqa: E402,E501
 from canpico.files import CAN_EFF_FLAG, Frame, load_frames, read_pcap  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
 from test_simulator import FakeSim  # noqa: E402
@@ -835,3 +835,138 @@ def test_stop_takes_the_simulator_offline(conn):
     conn.stop()
     assert conn.wait(5) and conn.state == "offline" and not conn.armed
     assert b"\nEND\n" in FakeSim.last.written and FakeSim.last.closed
+
+
+# Scenarios (CAP-19, #28).
+
+def scenario_job(tmp_path, text):
+    return connection.ScenarioJob(scenario.parse("Title: T\n" + text, "t.scenario"), str(tmp_path / "reports"),
+                                  "MicroPython v1.16-canpico")
+
+
+def ended(conn):
+    return next((e for e in conn.lis.events if isinstance(e, connection.ScenarioEnded)), None)
+
+
+def test_a_listening_scenario_needs_no_arming_and_listens_again(conn, tmp_path):
+    job = scenario_job(tmp_path, "listen 0.3 s\n  expect heard >= 1\nacknowledge 0.2 s\nwait 0.2 s\n")
+    with pytest.raises(safety.Refused, match="Not connected"):
+        conn.run_scenario(job)
+    ready_to_send(conn, arm=False)
+    conn.run_scenario(job)
+    assert spin_until(lambda: ended(conn) is not None, 10)
+    e = ended(conn)
+    assert e.report.result == "passed" and e.error is None and e.report.firmware == "MicroPython v1.16-canpico"
+    assert all(Path(p).exists() for p in e.paths) and str(tmp_path / "reports") in e.paths[0]
+    wait_for(lambda: conn.state == "listen" and conn.job is None)
+    states = [s for s, _ in conn.lis.states]
+    assert "ack" in states and "idle" in states and "transmitting" not in states
+    kinds = [type(x).__name__ for x in conn.lis.events if type(x).__module__ != "canpico.recorder"]
+    assert kinds[0] == "ScenarioStarted" and "StepStarted" in kinds and kinds[-1] == "ScenarioEnded"
+    assert not conn.armed
+
+
+def spin_until(cond, timeout):
+    try:
+        wait_for(cond, timeout)
+        return True
+    except AssertionError:
+        return False
+
+
+def test_a_transmitting_scenario_needs_arming_and_listening_first(conn, tmp_path):
+    job = scenario_job(tmp_path, "send for 0.2 s\n  frame 123 A5 every 10 ms\n")
+    ready_to_send(conn, arm=False)
+    with pytest.raises(safety.Refused, match="armed"):
+        conn.run_scenario(job)
+    conn.arm()
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+    with pytest.raises(safety.Refused, match="Listening first"):
+        conn.run_scenario(job)
+    assert FakeReplayer.last is None
+
+
+def test_a_transmitting_scenario_runs_guarded_and_others_wait(conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario, "LISTEN", 0.3)
+    ready_to_send(conn)
+    conn.run_scenario(scenario_job(tmp_path, "send for 1 s\n  frame 18FF0001 21 every 10 ms\n  expect sent = all\n"
+                                             "  expect tec = 0\n"))
+    wait_for(lambda: conn.scenario_running)
+    assert conn.job_word == "Running a scenario"
+    for refused in (lambda: conn.set_mode("ack"), lambda: conn.replay(connection.ReplayJob(made_up())),
+                    lambda: conn.simulate(sim_job()), lambda: conn.run_scenario(scenario_job(tmp_path, "wait 1 s\n"))):
+        with pytest.raises(safety.Refused, match="Running a scenario"):
+            refused()
+    assert spin_until(lambda: ended(conn) is not None, 10)
+    e = ended(conn)
+    assert e.report.result == "passed", e.report.to_markdown()
+    assert e.report.outcomes[0].guard == {"heard": 50, "ecu": 0}
+    wait_for(lambda: conn.state == "listen" and conn.job is None)
+    states = [s for s, _ in conn.lis.states]
+    assert states.index("transmitting") > states.index("listen")
+    assert conn.monitor.snapshot()["status"]["tec"] == 0 and conn.armed
+    assert len(FakeReplayer.last.frames) == 100 and b"\nguard = True\n" in FakeReplayer.last.written
+
+
+def test_the_ecus_traffic_ends_a_scenario_listen_only_and_disarmed(conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario, "LISTEN", 0.3)
+    ready_to_send(conn)
+    FakeReplayer.last = None
+    conn.run_scenario(scenario_job(tmp_path, "send for 1 s\n  frame 123 A5 every 10 ms\n"))
+    FakeCANPico.records = quiet_records(20) + [frame_record(150_000, ecu.BROADCAST_ID, True, False, bytes(8))]
+    assert spin_until(lambda: ended(conn) is not None, 10)
+    assert ended(conn).report.why == safety.ECU_SEEN and ended(conn).report.outcomes[0].guard["ecu"] == 1
+    wait_for(lambda: conn.state == "listen" and conn.job is None)
+    assert not conn.armed and conn.mode == "listen" and FakeReplayer.last is None
+    assert safety.ECU_SEEN in [r for _, r in conn.lis.states]
+
+
+def test_stop_scenario_listens_again_and_stop_goes_offline(conn, tmp_path):
+    ready_to_send(conn, arm=False)
+    conn.run_scenario(scenario_job(tmp_path, "listen 30 s\nlisten 1 s\n"))
+    wait_for(lambda: conn.scenario_running and conn.state == "listen")
+    real_sleep(0.3)
+    conn.end_replay()
+    assert spin_until(lambda: ended(conn) is not None, 5)
+    e = ended(conn)
+    assert e.report.result == "stopped" and e.report.why == "Stopped." and e.report.outcomes[1] is None
+    assert "Stopped." in Path(e.paths[0]).read_text()
+    wait_for(lambda: conn.state == "listen" and conn.job is None)
+    conn.lis.events.clear()
+    conn.run_scenario(scenario_job(tmp_path, "listen 30 s\n"))
+    wait_for(lambda: conn.scenario_running)
+    real_sleep(0.3)
+    conn.stop()
+    assert conn.wait(5) and conn.state == "offline"
+    assert ended(conn).report.result == "stopped" and FakeCANPico.last.closed
+
+
+def test_a_fault_in_a_scenario_takes_it_offline(conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario, "LISTEN", 0.3)
+    monkeypatch.setattr(scenario, "NO_ACK", 0.5)
+    ready_to_send(conn)
+    FakeReplayer.acked = False
+    conn.run_scenario(scenario_job(tmp_path, "send for 3 s\n  frame 123 A5 every 10 ms\nlisten 1 s\n"))
+    assert conn.wait(10)
+    assert conn.state == "offline" and "acknowledg" in conn.reason and not conn.armed
+    assert ended(conn).report.result == "failed" and ended(conn).report.outcomes[1] is None
+
+
+def test_a_failed_check_isnt_a_fault(conn, tmp_path):
+    ready_to_send(conn, arm=False)
+    conn.run_scenario(scenario_job(tmp_path, "listen 0.2 s\n  expect heard = 0\n"))
+    assert spin_until(lambda: ended(conn) is not None, 5)
+    assert ended(conn).report.result == "failed" and ended(conn).report.why is None
+    wait_for(lambda: conn.state == "listen" and conn.job is None)
+
+
+def test_a_report_that_cant_be_written(conn, tmp_path):
+    ready_to_send(conn, arm=False)
+    (tmp_path / "file").write_text("")
+    job = connection.ScenarioJob(scenario.parse("Title: T\nwait 0.1 s\n"), str(tmp_path / "file" / "reports"))
+    conn.run_scenario(job)
+    assert spin_until(lambda: ended(conn) is not None, 5)
+    assert ended(conn).paths is None and ended(conn).error.startswith("The report couldn't be written")
+    wait_for(lambda: conn.state == "listen" and conn.job is None)
+

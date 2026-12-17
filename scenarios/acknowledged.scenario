@@ -1,0 +1,14 @@
+# Made-up frames on a bench ID, byte 0 outside the broadcast's row numbers (1 to 8, FF), so a
+# CAN node can't take them for an ECU's broadcast.
+Title: Made-up frames acknowledged
+About: 100 frames a second on a bench ID for 10 s: every one sent, none skipped or late.
+Needs: a CAN node acknowledging (LISTEN ACK), and nothing else transmitting
+
+send for 10 s
+  frame 18FF0001 21 00 00 00 00 00 00 00 every 10 ms
+  expect sent = all
+  expect skipped = 0
+  expect late = 0
+  expect tec = 0
+listen 3 s
+  expect heard = 0          # the node still sends nothing

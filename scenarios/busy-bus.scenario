@@ -1,0 +1,15 @@
+# Two made-up IDs at once, 500 frames a second in all: about a fifth of the bus at 500 kbit/s.
+Title: A busier bus
+About: Two bench IDs, 400 and 100 frames a second, for 10 s: every one sent.
+Needs: a CAN node acknowledging (LISTEN ACK), and nothing else transmitting
+
+send for 10 s
+  frame 18FF0001 21 11 22 33 44 55 66 77 every 2.5 ms
+  frame 123 A5 00 every 10 ms
+  expect sent = all
+  expect skipped = 0
+  expect late = 0
+  expect tec = 0
+listen 3 s
+  expect heard = 0
+  expect errors = 0

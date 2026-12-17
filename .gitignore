@@ -14,5 +14,8 @@ dist/
 *.markers.txt
 captures/
 
+# Scenario reports: kept outside the clone
+/reports/
+
 # Local blog drafts, kept out of the repo
 /blogs/
