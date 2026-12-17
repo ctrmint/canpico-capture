@@ -31,13 +31,17 @@ class Board:
     """The CANPico as the replayer sees it. lines: (ms, text) arriving over USB; text '!' is a
     Ctrl-C. room: free slots in the FIFO transmit queue. ack: whether queued frames get sent."""
 
-    def __init__(self, lines, room=32, ack=True, fail_send=False, heard=(), guard=False):
+    def __init__(self, lines, room=32, ack=True, fail_send=False, heard=(), guard=False, line_ms=0, write_ms=0):
         self.now = 0
+        self.line_ms = line_ms                # what reading a line costs the board, ms
+        self.write_ms = write_ms              # and writing one
+        self.collected = 0                    # gc.collect() calls
         self.lines = list(lines)
         self.room, self.ack, self.fail_send = room, ack, fail_send
         self.heard = list(heard)              # (ms, record): frames from other nodes, as recv(as_bytes=True) gives
         self.guard, self.recv_calls = guard, 0
         self.modes, self.sent, self.events, self.out = [], [], 0, ""
+        self.sent_at = []                     # board.now when each frame in sent was queued
         board = self
 
         class CAN:
@@ -56,6 +60,7 @@ class Board:
                 if len(frames) > board.room:
                     raise ValueError("insufficient room in the queues")
                 board.sent += frames
+                board.sent_at += [board.now] * len(frames)
                 if board.ack:
                     board.events += len(frames)
 
@@ -70,6 +75,9 @@ class Board:
                 for r in due:
                     board.heard.remove(next(x for x in board.heard if x[1] is r))
                 return b"".join(due)
+
+            def get_time_hz(self):
+                return 1_000_000
 
             def __repr__(self):
                 return f"CAN(mode={board.modes[-1][1]})"
@@ -98,7 +106,7 @@ class Board:
         class Stdin:
             def readline(self):
                 at, text = board.lines.pop(0)
-                board.now = max(board.now, at)
+                board.now = max(board.now, at) + board.line_ms
                 if text == "!":
                     raise KeyboardInterrupt
                 return text + "\n"
@@ -106,22 +114,26 @@ class Board:
         class Stdout:
             def write(self, s):
                 board.out += s
+                board.now += board.write_ms
 
         self.stdin, self.stdout = Stdin(), Stdout()
         self.modules = {
             "rp2": types.SimpleNamespace(CAN=CAN, CANFrame=CANFrame),
             "utime": types.SimpleNamespace(ticks_ms=lambda: board.now, ticks_diff=lambda a, b: a - b,
+                                           ticks_add=lambda a, b: a + b,
                                            sleep_ms=lambda ms: setattr(board, "now", board.now + ms)),
             "ubinascii": types.SimpleNamespace(unhexlify=binascii.unhexlify),
+            "gc": types.SimpleNamespace(collect=lambda: setattr(board, "collected", board.collected + 1)),
             "uselect": types.SimpleNamespace(poll=Poll, POLLIN=1),
         }
 
-    def run(self, monkeypatch):
+    def run(self, monkeypatch, code=None):
+        """Run the replayer (or code, another program) until it ends."""
         for name, mod in self.modules.items():
             monkeypatch.setitem(sys.modules, name, mod)
         monkeypatch.setattr(sys, "stdin", self.stdin)
         monkeypatch.setattr(sys, "stdout", self.stdout)
-        code = replayer.code("BITRATE_500K_75", self.guard)
+        code = code or replayer.code("BITRATE_500K_75", self.guard)
         try:
             exec(compile(code, "<replayer>", "exec"), {"__name__": "replayer"})
         finally:

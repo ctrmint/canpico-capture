@@ -150,5 +150,5 @@ def test_signals_request_a_stop_and_are_put_back():
 def test_the_core_needs_no_gtk():
     """CAP-11: the command line never needs GTK."""
     code = ("import sys, canpico.board, canpico.files, canpico.recorder, canpico.replayer, canpico.stopping, "
-            "canpico_capture, canpico_replay; assert not [m for m in sys.modules if m == 'gi' or m.startswith('gi.')]")
+            "canpico.simulator, canpico_capture, canpico_replay, canpico_simulate; assert not [m for m in sys.modules if m == 'gi' or m.startswith('gi.')]")
     subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1], check=True)

@@ -6,7 +6,7 @@ USB. It is **listen-only by default**: the CANPico never drives the bus.
 It was built for the Caterham CAN Logger Display project, to give:
 - **an independent view of the car's bus:** what the ECU, Easimap and the dash actually send;
 - **bench tests of the dash:** recording what it sends, without a commercial USB-CAN adapter;
-- **bench traffic:** `./replay` plays a recording back into a dash or a CAN node. It transmits, so it's **bench only**.
+- **bench traffic:** `./replay` plays a recording back into a dash or a CAN node, and `./simulate` acts as the ECU, answering its read requests. Both transmit, so they're **bench only**.
 
 Wireshark opens the files, and the Caterham ECU skills' `mbetool` reads them:
 `can-summary`, `decode-can` and `easimap-trace`.
@@ -36,10 +36,10 @@ make venv                                   # once: a local Python with pyserial
 
 ## The desktop app
 
-`./canpico-app` watches, records and replays a bus in a window, and makes up frames, on GNOME
-(GTK 4 and libadwaita from the system's packages). Every connection starts listen-only, and the
-header always shows whether the CANPico is listening, acknowledging or transmitting. Replaying
-and sending need bench mode, armed for each connection. On the ECU's request ID, only read
+`./canpico-app` watches, records and replays a bus in a window, makes up frames, and simulates
+the ECU, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
+listen-only, and the header always shows whether the CANPico is listening, acknowledging or
+transmitting. Replaying, sending and simulating need bench mode, armed for each connection. On the ECU's request ID, only read
 requests are ever sent. Details are in
 [docs/using-it.md](docs/using-it.md#the-desktop-app).
 
@@ -55,6 +55,18 @@ timing and order (`--speed`, `--start`, `--seconds`), up to about 1,000 frames a
 refuses to run without `--bench`, never waits, stops when nothing acknowledges, and leaves the
 CANPico offline, even if it's killed. Details are in [docs/using-it.md](docs/using-it.md).
 
+## A simulated ECU (bench only)
+
+```bash
+./simulate --bench                                 # the 420R's broadcast and answers, a made-up drive
+./simulate --bench --delay-ms 20 --unanswered 10   # slow answers, and some left unanswered
+```
+
+The board keeps the broadcast's timing itself and answers read requests as the ECU does, with the
+variables caterham-can-node polls (its `tools/ecu_sim.py` calls this). It refuses to run without
+`--bench`, goes offline at once if another ECU's traffic appears, and leaves the CANPico offline.
+Details are in [docs/using-it.md](docs/using-it.md#a-simulated-ecu-bench-only).
+
 `--bitrate` takes 125000, 250000, 500000 (the default) or 1000000.
 
 ## Private data
@@ -67,7 +79,7 @@ CANPico offline, even if it's killed. Details are in [docs/using-it.md](docs/usi
 
 | Document | What's in it |
 |---|---|
-| [docs/using-it.md](docs/using-it.md) | Connecting on the bench and the car, termination (JP1), recording, replaying on the bench, checking a capture, troubleshooting |
+| [docs/using-it.md](docs/using-it.md) | Connecting on the bench and the car, termination (JP1), recording, replaying and simulating the ECU on the bench, checking a capture, troubleshooting |
 | [docs/architecture.md](docs/architecture.md) | How it works: the recorder on the CANPico, the line protocol, the pcap format, timestamps |
 | [docs/requirements.md](docs/requirements.md) | The requirements, with IDs |
 | [docs/test-plan.md](docs/test-plan.md) | Host tests, bench and car checks |

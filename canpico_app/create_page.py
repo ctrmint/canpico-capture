@@ -295,7 +295,7 @@ class CreatePage(Columns):
     def update(self, conn):
         on = conn is not None and conn.connected
         armed = on and conn.armed
-        busy = on and (conn.beaconing or conn.replaying
+        busy = on and (conn.beaconing or conn.job is not None
                        or (conn.session is not None and conn.session.recording is not None))
         self.send.set_label("Stop sending" if self.running else "Send")
         for c in ("suggested-action", "destructive-action"):
