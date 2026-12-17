@@ -14,7 +14,7 @@ from .replay_page import end_text, id_text
 
 CARS = ("420R", "620R")
 COUNTS = ("Broadcast sent", "Skipped", "Answered", "Unanswered", "Dropped", "Longest gap, µs", "Held by faults",
-          "Fault")
+          "Other frames heard", "Fault")
 KINDS = list(faults.KINDS)
 VALUES = {"bitrate": ("Bitrate, bit/s", "250000"), "unknown": ("ID, hex", "18FF0003"), "short": ("Bytes", "4"),
           "late": ("Delay, ms", "300"), "cut": ("Bytes cut", "1")}
@@ -218,7 +218,7 @@ class SimulatePage(Columns):
             self.counts.labels["Fault"].set_label(event.fault.info.title)
         elif isinstance(event, simulator.Progress) and self.running:
             self.counts.show(dict(zip(COUNTS, (event.sent, event.skipped, event.answered, event.unanswered,
-                                               event.dropped, event.gap_max_us, event.held,
+                                               event.dropped, event.gap_max_us, event.held, event.others,
                                                faults.KINDS[event.fault].title if event.fault else "None"))))
             self._show_values(event.elapsed)
         elif isinstance(event, connection.SimEnded):
@@ -228,7 +228,7 @@ class SimulatePage(Columns):
             self.state_row.set_subtitle(f"{event.result.elapsed:.1f} s")
             self.counts.show(dict(zip(COUNTS, (st.get("sent"), st.get("skipped"), st.get("answered"),
                                                st.get("unanswered"), st.get("dropped"), st.get("gap_max_us"),
-                                               st.get("held"), "None"))))
+                                               st.get("held"), st.get("others", 0), "None"))))
         self.update(self.win.conn)
 
     def _show_values(self, t):

@@ -254,6 +254,7 @@ class FakeSim:
     last = None
     stuck = False
     offline_after = None
+    heard = b""            # H and X lines (canpico/boundary.py) it says once it's running
 
     def __init__(self, *args, **kwargs):
         self.written, self.out, self.partial = b"", b"", b""
@@ -311,7 +312,7 @@ class FakeSim:
         if not self.running:
             if b.endswith(b"\x04"):
                 self.running = True
-                self.out += b"READY\n"
+                self.out += b"READY\n" + FakeSim.heard
             return
         if b in (b"\x03", b"\x02"):
             return
@@ -439,3 +440,11 @@ def test_the_cli_says_when_it_failed(fake, capsys):
     with pytest.raises(SystemExit) as e:
         cs.main(["--bench", "--port", "x", "--seconds", "5"])
     assert e.value.code == 1 and "the ECU's traffic is on the bus" in capsys.readouterr().out
+
+
+def test_a_first_frame_of_one_byte_doesnt_stop_it(monkeypatch):
+    """Found by #34's random traffic: the board's ISO-TP read d[1] of a one-byte first frame."""
+    b = run(monkeypatch, setup_lines() + keepalives(1000) + [(1000, "END")],
+            heard_records=[(100, heard(ecu.REQUEST_ID, True, b"\x10", 100_000))]
+            + request_records(0xF8, [0x7C, 0x7D], 200))
+    assert b.out.endswith("OFFLINE end\n") and len(sent(b, ecu.REPLY_ID)) == 1

@@ -159,7 +159,8 @@ answers read requests, so a dash or a CAN node can be tested on the bench, polli
 - **The car guard:** if another ECU's traffic appears (the broadcast or replies from elsewhere),
   it goes offline at once and says so.
 - **At the end:** the frames sent and skipped, requests answered, unanswered and dropped, and the
-  longest gap between a request's frames.
+  longest gap between a request's frames. And what it heard from other nodes, if anything: the
+  frames of read requests, the others, and the first few others (#34).
 
 ### Faults (bench only)
 
@@ -242,7 +243,9 @@ fast as it's set to, so it never goes on a car.** It refuses to run without `--b
 
 `./scenario` runs test scenarios: text files of steps that listen, acknowledge, send made-up frames,
 simulate the ECU or flood the bus, with checks on what each counts, and a Markdown and a JSON report of each run.
-The format and the starter set are in [scenarios.md](scenarios.md).
+The format and the starter set are in [scenarios.md](scenarios.md). A scenario's `Mode:` heading
+(LISTEN, LISTEN ACK or POLL) checks the device's transmit boundary in every step: anything it sends
+outside its mode fails the run, and the first frames outside are marked in the report (#34).
 
 ```bash
 ./scenario list                                              # the starter set
@@ -295,10 +298,11 @@ make venv                                          # sees the system's GTK
   unanswered can change while it runs. It shows its counts and the values it is sending.
   *Faults*: the fault, its value and how long, then *Inject* while it runs; the fault's subtitle
   says what it tests, and the counts show the fault under way and the frames held back.
+  *Other frames heard* counts what other nodes sent that wasn't a read request.
 - **Flood (bench only):** a flood, as `./flood`: the IDs, the data and the pace, then *Flood*.
   The rate set and reached, the bus load, sent, skipped, TEC and REC, once a second; a ramp's
   steps at its end. The rate and the load can change while it runs.
-- **Scenarios:** the starter set, and files opened from disk, with what each needs. *Run*, then
+- **Scenarios:** the starter set, and files opened from disk, with what each needs and the device's mode. *Run*, then
   each step's state and checks as they come, and the result with its report. One that only
   listens runs once connected; one that transmits needs bench mode too. *Stop scenario* ends it
   and the CANPico listens again. Reports go in `reports` beside the recordings.

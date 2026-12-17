@@ -2,6 +2,7 @@
 Title: A busier bus
 About: Two bench IDs, 400 and 100 frames a second, for 10 s: every one sent.
 Needs: a CAN node acknowledging (LISTEN ACK), and nothing else transmitting
+Mode: LISTEN ACK
 
 send for 10 s
   frame 18FF0001 21 11 22 33 44 55 66 77 every 2.5 ms

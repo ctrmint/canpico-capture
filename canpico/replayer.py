@@ -13,22 +13,24 @@ from dataclasses import dataclass
 
 import serial
 
-from . import ecu
+from . import boundary, ecu
 from .board import KEEPALIVE, PROFILES, QUIET_MS, Board, try_write
 from .safety import ECU_SEEN
 from .stopping import Stop
 
 # Runs on the CANPico (#10, #11). Lines in:  B <hex of 19-byte CANFrame.from_bytes records>,
-# K (keep-alive), END.  Lines out:  READY, S queued sent skipped bad status (every 0.5 s),
-# OFFLINE end|quiet|ecu.  'sent' counts transmit events: frames that went out and were acknowledged.
+# K (keep-alive), END.  Lines out:  READY, S queued sent skipped bad status (every 0.5 s, with
+# canpico/boundary.py's H and X lines when there are new ones), OFFLINE end|quiet|ecu.  'sent' counts transmit events: frames that went out and were acknowledged.
 # The FIFO queue keeps the recorded order. With no line for QUIET_MS, it goes offline by itself.
 # With guard (the app's car guard, #24), it also reads what it receives and goes offline at once
 # on any of the ECU's own frames: the broadcast 0x0CBB0001 or the replies 0x0CBE0111 (29-bit),
-# or 0x32E (either format). Its own frames never come back to it. recv gives at most 13 records
+# or 0x32E (either format), and sorts everything else it hears (canpico/boundary.py, #34). Its
+# own frames never come back to it. recv gives at most 13 records
 # (247 bytes) a call: up to four calls a pass while they come back full.
 CODE = r"""
 from rp2 import CAN, CANFrame
 import sys, utime, ubinascii, uselect
+""" + boundary.HEARD + r"""
 c = CAN(profile=CAN.{profile}, mode=CAN.NORMAL)
 w = sys.stdout.write
 rd = sys.stdin.readline
@@ -52,8 +54,12 @@ try:
                             n = wd & 0x1FFFFFFF
                             if n == 0x0CBB0001 or n == 0x0CBE0111 or n == 0x32E:
                                 why = 'ecu'
+                            else:
+                                heard(n, True, b[i + 11:i + 11 + min(b[i + 5], 8)])
                         elif wd >> 18 & 0x7FF == 0x32E:
                             why = 'ecu'
+                        else:
+                            heard(wd >> 18 & 0x7FF, False, b[i + 11:i + 11 + min(b[i + 5], 8)])
                     i += 19
                 if len(b) < 247:
                     break
@@ -84,10 +90,10 @@ try:
             break
         if utime.ticks_diff(now, st) >= 500:
             st = now
-            w('S %d %d %d %d %s\n' % (queued, sent, skipped, bad, c))
+            w('S %d %d %d %d %s\n' % (queued, sent, skipped, bad, c) + htext())
     utime.sleep_ms(20)
     sent += len(c.recv_tx_events())
-    w('S %d %d %d %d %s\n' % (queued, sent, skipped, bad, c))
+    w('S %d %d %d %d %s\n' % (queued, sent, skipped, bad, c) + htext())
 finally:
     c = CAN(mode=CAN.OFFLINE)
     w('OFFLINE %s\n' % why)
@@ -151,6 +157,8 @@ def parse_status(text, state):
             state["status"] = p[5] if len(p) > 5 else ""
         elif line.startswith("OFFLINE"):
             state["offline"] = line[7:].strip() or "end"
+        else:
+            boundary.parse_line(line, state)
     return "offline" in state
 
 

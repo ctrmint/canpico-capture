@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import serial
 
-from . import ecu
+from . import boundary, ecu
 from .board import KEEPALIVE, PROFILES, QUIET_MS, Board
 from .monitor import frame_bits
 from .safety import ECU_SEEN
@@ -44,10 +44,12 @@ FILLS = {"fixed": 0, "counter": 1, "random": 2}
 # 0x0CBE1101 (29-bit), nothing is ever sent: a range or random IDs skip it, and a flood on it alone
 # is refused.
 # With guard, it reads what it receives and goes offline at once on the ECU's frames, as the
-# replayer does. Status goes out through stdout.buffer: about 0.7 ms a line rather than 7.
+# replayer does, and sorts everything else it hears (canpico/boundary.py, #34: H and X lines with
+# the status). Status goes out through stdout.buffer: about 0.7 ms a line rather than 7.
 CODE = r"""
 from rp2 import CAN, CANFrame
 import sys, utime, uselect, uos, micropython
+""" + boundary.HEARD + r"""
 c = CAN(profile=CAN.{profile}, mode=CAN.NORMAL)
 wb = sys.stdout.buffer.write
 rd = sys.stdin.readline
@@ -180,7 +182,7 @@ def tx():
 
 
 def status(now):
-    wb(('S %d %d %d %d %d %d %d %s\n' % (now, made, queued, sent, skipped, lt, rate, c)).encode())
+    wb(('S %d %d %d %d %d %d %d %s\n' % (now, made, queued, sent, skipped, lt, rate, c) + htext()).encode())
 
 
 now = t0 = st = last = nb = utime.ticks_ms()
@@ -200,8 +202,12 @@ try:
                             x = wd & 0x1FFFFFFF
                             if x == 0x0CBB0001 or x == 0x0CBE0111 or x == 0x32E:
                                 why = 'ecu'
+                            else:
+                                heard(x, True, b[i + 11:i + 11 + min(b[i + 5], 8)])
                         elif wd >> 18 & 0x7FF == 0x32E:
                             why = 'ecu'
+                        else:
+                            heard(wd >> 18 & 0x7FF, False, b[i + 11:i + 11 + min(b[i + 5], 8)])
                     i += 19
                 if len(b) < 247:
                     break
@@ -391,6 +397,8 @@ def parse_status(text, state):
             state["lines"] = state.get("lines", 0) + 1
         elif p[0] == "OFFLINE":
             state["offline"] = p[1] if len(p) > 1 else ""
+        else:
+            boundary.parse_line(ln, state)
 
 
 def wire_rate(a, b):

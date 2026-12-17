@@ -3,6 +3,7 @@
 Title: Made-up frames acknowledged
 About: 100 frames a second on a bench ID for 10 s: every one sent, none skipped or late.
 Needs: a CAN node acknowledging (LISTEN ACK), and nothing else transmitting
+Mode: LISTEN ACK
 
 send for 10 s
   frame 18FF0001 21 00 00 00 00 00 00 00 every 10 ms

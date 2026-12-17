@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The device's transmit boundary, on the bench (#34, CAP-20):** the hardware counterpart of
+  caterham-can-node's `tests/test_can_transmit_boundary.py`.
+  - **Everything the CANPico hears from another node is sorted:** frames of read requests in
+    Easimap's form on `0x0CBE1101`, and others. The simulator does it on the board, as do the
+    replayer and the flood when they guard, and listening steps from the recorder's frames.
+  - **A scenario's `Mode:` heading** (LISTEN, LISTEN ACK or POLL) checks every step against what
+    the device may send in that mode; a frame outside fails the run and is marked in the report.
+    The starter set says its mode.
+  - **`./simulate` and the Simulate page** say what was heard from other nodes.
+  - **Fixed:** the simulator's program stopped on a one-byte ISO-TP first frame on `0x0CBE1101`.
 - **Faults in the simulated ECU (#32, CAP-18):** only what the CAN controller can make, each
   for a set time and naming what it tests on the device.
   - **Silence** (still acknowledging), **nothing acknowledged**, **the wrong bitrate**, **unknown

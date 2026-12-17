@@ -118,6 +118,11 @@ def main(argv=None):
           f"dropped {s.get('dropped', '?')}")
     if chosen or s.get("faults"):
         print(f"  faults {s.get('faults', '?')} of {len(chosen)}; frames held back by them {s.get('held', '?')}")
+    if s.get("requests") or s.get("others"):
+        print(f"  heard from other nodes: {s.get('requests', 0)} frames of read requests, {s.get('others', 0)} others")
+        for h in s.get("marked", []):
+            if not h.request:
+                print(f"    not a read request: {h.text()}")
     if s.get("gap_max_us"):
         print(f"  within requests, frames came at most {s['gap_max_us']} µs apart (mean {s['gap_mean_us']} µs)")
     if s.get("status"):

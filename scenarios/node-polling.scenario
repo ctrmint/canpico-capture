@@ -4,6 +4,7 @@
 Title: A node's polling answered
 About: The simulated 420R for 60 s, with a made-up drive: read requests answered, none dropped.
 Needs: a CAN node in POLL, and its display showing made-up values
+Mode: POLL
 
 simulate 420R for 60 s
   expect answered >= 600

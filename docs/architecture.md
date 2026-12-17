@@ -30,6 +30,7 @@ only the options, the printing and the exit status. The app's,
 | `canpico/create.py` | Made-up frames: frames by ID and bytes, a car's broadcast rows with values held or ramped, written as a recording |
 | `canpico/simulator.py` | The simulated ECU: its program for the board, the variables the node polls, a made-up drive, faults while it runs, and `simulate()` |
 | `canpico/faults.py` | Faults (CAP-18): what each does and tests, as people write them, their checks, and their lines to the board |
+| `canpico/boundary.py` | The device's transmit boundary (CAP-20): what a node may send in each mode, the board's sorting of what it hears (shared by the simulator, the replayer and the flood) and the laptop's, and the marked frames |
 | `canpico/flood.py` | The flood: its program for the board, the plan (IDs, data, pace) and its checks, the rate reached from the board's transmit times, and `flood()` |
 | `canpico/scenario.py` | Test scenarios: the format, the runner (each step through the recorder, the replayer, the simulator or the flood), the checks and the reports |
 
@@ -188,6 +189,7 @@ REPL, which sets the controller to normal mode and reads lines from USB (#10, #1
 | `K` | Laptop to CANPico | Keep-alive: the laptop is still there |
 | `END` | Laptop to CANPico | Stop |
 | `S <queued> <sent> <skipped> <bad> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. `sent` counts transmit events: frames that went out and were acknowledged. `bad` counts damaged lines |
+| `H <read-request frames> <others>`, `X r\|o <ms> <id hex> <1 or 0> <hex or ->` | CANPico to laptop | When it guards: what it heard from other nodes (`canpico/boundary.py`, #34), with the status line when the counts change: the frames of read requests in Easimap's form on `0x0CBE1101`, and the others, the ECU's own left out; then each of the first 4 and 8 kept, from the program's start |
 | `OFFLINE end`, `OFFLINE quiet` or `OFFLINE ecu` | CANPico to laptop | The controller is offline (its `finally` block, also after Ctrl-C or an error). `ecu`: the app's car guard saw the ECU's traffic |
 
 - **Timing is kept on the laptop.** The frames due at each pass, every 2 ms or so, go in
@@ -246,6 +248,7 @@ calls it.
 | `K` | Laptop to CANPico | Keep-alive |
 | `END` | Laptop to CANPico | Stop |
 | `S <sent> <skipped> <answered> <unanswered> <dropped> <gap max µs> <gap mean µs> <held> <faults> <fault or -> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. The gaps are between a request's frames, as the board received them; held, the frames faults kept back; faults, how many were made; then the fault under way |
+| `H <read-request frames> <others>`, `X r\|o <ms> <id hex> <1 or 0> <hex or ->` | CANPico to laptop | What it heard from other nodes (`canpico/boundary.py`, #34), with the status line when the counts change: the frames of read requests in Easimap's form on `0x0CBE1101`, and the others, the ECU's own left out; then each of the first 4 and 8 kept, from the program's start |
 | `OFFLINE end`, `OFFLINE quiet` or `OFFLINE ecu` | CANPico to laptop | As the replayer's |
 
 - **The board keeps the broadcast's timing** (ADR 0003, decision 4): rows 1 to 4, one every
@@ -319,6 +322,7 @@ Frames made on the CANPico itself (CAP-17, #30, ADR 0003 decision 4), so USB isn
 | `K` | Laptop to CANPico | Keep-alive |
 | `END` | Laptop to CANPico | Stop |
 | `S <ms> <made> <queued> <sent> <skipped> <last µs> <rate> <controller status>` | CANPico to laptop | At the start, every 0.5 s, at each new rate and at the end |
+| `H <read-request frames> <others>`, `X r\|o <ms> <id hex> <1 or 0> <hex or ->` | CANPico to laptop | When it guards: what it heard from other nodes (`canpico/boundary.py`, #34), with the status line when the counts change: the frames of read requests in Easimap's form on `0x0CBE1101`, and the others, the ECU's own left out; then each of the first 4 and 8 kept, from the program's start |
 | `OFFLINE end`, `quiet`, `ecu` or `refused` | CANPico to laptop | As the replayer's; `refused` for a flood on `0x0CBE1101` alone |
 
 - **The queue is kept fed:** each pass of the board's loop reads the room in the FIFO queue
@@ -360,6 +364,13 @@ The format, the steps, the checks and the reports are in [scenarios.md](scenario
 - **The car guard, again before each step that transmits:** 2 s with the recorder, listen-only;
   any of the ECU's traffic stops the run there (`ECU_SEEN`). During the step, the board's own
   guard (`OFFLINE ecu`) and a stop after 2 s with nothing acknowledged.
+- **The device's transmit boundary** (`Mode:`, #34): each step's `requests` and `others` come from
+  the board's `H` and `X` lines (the replayer and the flood guard in scenarios), or for listening
+  from a `boundary.Listener` the `Monitor` feeds with every frame. The Mode adds `expect` checks
+  (`boundary=True`), and the frames outside it, of those kept, go in the report. On the board,
+  `heard()` keeps a frame and `htext()` formats it with the status, so formatting (about 2 ms a
+  frame) falls in the simulator's gap; the simulator sorts a request's frame after answering it
+  (about 0.4 ms a frame; bench, 2026-12-17).
 - **Checks don't stop a run; faults do:** a failed check fails the scenario after every step
   has run, while the board going quiet, nothing acknowledging, the ECU's traffic or Stop end it
   there, and the rest are *not run*.

@@ -17,6 +17,9 @@ app's Scenarios page runs them in a window. Every run writes a Markdown report a
 | `node-faults.scenario` | Simulates the 420R for 40 s with a made-up drive and five faults in its broadcast: silent for 4 s, then rows out of order, short, all `0xFF`, and frames on an unknown ID, 3 s each: all five made, at least 190 rows held back, none skipped, TEC 0 | A CAN node acknowledging (LISTEN ACK), and its display showing made-up values |
 | `node-polling.scenario` | Simulates the 420R for 60 s with a made-up drive: at least 600 read requests answered, none dropped | A CAN node in POLL, and its display showing made-up values |
 
+Each but `quiet-bus` has a `Mode:` heading, so every step also checks the device sends nothing
+outside its mode (below). `quiet-bus` checks that nothing is heard at all.
+
 The bench IDs' byte 0 (`0x21`, `0xA5`) is outside the broadcast's row numbers (1 to 8 and `0xFF`),
 so a CAN node can't take them for an ECU's broadcast. `node-polling` and `node-faults` send on the
 420R's own broadcast ID, `0x0CBB0001`, so a node streams their made-up values to the display: run
@@ -51,6 +54,7 @@ them only when that's wanted.
 Title: Made-up frames acknowledged
 About: 100 frames a second on a bench ID for 10 s: every one sent.
 Needs: a CAN node acknowledging (LISTEN ACK)
+Mode: LISTEN ACK
 
 send for 10 s
   frame 18FF0001 21 00 00 00 00 00 00 00 every 10 ms
@@ -60,8 +64,9 @@ listen 3 s
   expect heard = 0
 ```
 
-- **The heading lines** come first: `Title:` (required), `About:` and `Needs:`, once each. `Needs`
-  says what the bench must have, in words; the app shows it before the run.
+- **The heading lines** come first: `Title:` (required), `About:`, `Needs:` and `Mode:`, once each.
+  `Needs` says what the bench must have, in words; the app shows it before the run. `Mode` is the
+  device's mode, `LISTEN`, `LISTEN ACK` or `POLL`, for its transmit boundary (below).
 - **Steps** start at the beginning of a line. **Indented lines** belong to the step above:
   `frame` lines under `send`; `ids`, `data` and `burst` lines under `flood`; and `expect` lines
   under any step but `wait`.
@@ -122,6 +127,29 @@ On the ECU's request ID, `0x0CBE1101` (29-bit), a `frame` line can only be a rea
 the app's Create (`ecu.RequestRule`); anything else there is refused when the file is read. A
 flood never sends there: a range or random IDs skip it, and `ids 0CBE1101` is refused.
 
+### The device's transmit boundary (`Mode:`; CAP-20, #34)
+
+What a CAN node may send depends on its mode, the hardware counterpart of caterham-can-node's
+`tests/test_can_transmit_boundary.py`:
+
+| Mode | The device may send |
+|---|---|
+| `LISTEN` | Nothing, not even acknowledgements |
+| `LISTEN ACK` | Nothing but acknowledgements, which aren't frames |
+| `POLL` | Read requests on `0x0CBE1101`, in Easimap's form |
+
+- **Every frame the CANPico hears from another node is sorted,** other than the ECU's own (which
+  stop the run anyway): a frame of a read request in Easimap's form on `0x0CBE1101`, by the
+  composer's rule (`ecu.RequestRule`), or another. The counts are `requests` and `others`, in
+  every step but `wait`, with or without a `Mode`.
+- **With a `Mode`,** every step but `wait` also checks `others = 0`, and `requests = 0` too in
+  `LISTEN` and `LISTEN ACK`. A frame outside fails the run like any failed check, and the first
+  heard are marked in the report: ID, bytes and when, from the start of the step's program.
+- **`Mode: LISTEN` can't transmit:** a node in LISTEN acknowledges nothing, so a `send`,
+  `simulate` or `flood` step is refused when the file is read.
+- **On the bench, the device must be the only other node:** another tool's frames would count as
+  the device's.
+
 ### Checks
 
 `expect <count> <op> <number>`, where `<op>` is one of `=`, `!=`, `<`, `<=`, `>` and `>=`. The counts
@@ -129,10 +157,12 @@ each step has:
 
 | Step | Counts |
 |---|---|
-| `listen`, `acknowledge` | `heard` (frames), `heard <ID>` (frames on that ID), `ids`, `errors` (error events), `missed` (frames the board couldn't keep), `ecu` (the ECU's frames), `tec`, `rec` |
-| `send` | `planned`, `handed` (to the board), `sent`, `skipped`, `late`, `refused`, `tec`, `rec` |
-| `simulate` | `sent`, `skipped`, `answered`, `unanswered`, `dropped`, `gap` (the longest gap in a request, µs), `held` (frames held back by faults), `faults` (faults made), `tec`, `rec` |
-| `flood` | `made`, `sent`, `skipped`, `rate` (frames a second reached, from the board's transmit times), `tec`, `rec` |
+| `listen`, `acknowledge` | `heard` (frames), `heard <ID>` (frames on that ID), `ids`, `errors` (error events), `missed` (frames the board couldn't keep), `ecu` (the ECU's frames), `requests`, `others`, `tec`, `rec` |
+| `send` | `planned`, `handed` (to the board), `sent`, `skipped`, `late`, `refused`, `requests`, `others`, `tec`, `rec` |
+| `simulate` | `sent`, `skipped`, `answered`, `unanswered`, `dropped`, `gap` (the longest gap in a request, µs), `held` (frames held back by faults), `faults` (faults made), `requests`, `others`, `tec`, `rec` |
+| `flood` | `made`, `sent`, `skipped`, `rate` (frames a second reached, from the board's transmit times), `requests`, `others`, `tec`, `rec` |
+
+`requests` and `others` are the frames heard from other nodes, sorted as above.
 
 `expect sent = all` in a `send` step means every frame planned. TEC and REC are the controller's
 at the step's end.

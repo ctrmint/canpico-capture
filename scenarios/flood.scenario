@@ -1,6 +1,7 @@
 Title: A flood acknowledged
 About: Made-up frames on bench IDs as fast as the bus takes them, then half the bus on 256 IDs, then bursts: every frame acknowledged, the CANPico's error counters still 0, and the bus quiet afterwards.
 Needs: a CAN node or dash acknowledging (LISTEN ACK), nothing else transmitting
+Mode: LISTEN ACK
 
 flood for 10 s at max
   ids 18FF0001

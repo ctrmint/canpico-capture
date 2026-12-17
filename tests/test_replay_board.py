@@ -129,7 +129,7 @@ class Board:
             "utime": types.SimpleNamespace(ticks_ms=lambda: board.now, ticks_diff=lambda a, b: a - b,
                                            ticks_add=lambda a, b: a + b,
                                            sleep_ms=lambda ms: setattr(board, "now", board.now + ms)),
-            "ubinascii": types.SimpleNamespace(unhexlify=binascii.unhexlify),
+            "ubinascii": types.SimpleNamespace(unhexlify=binascii.unhexlify, hexlify=binascii.hexlify),
             "gc": types.SimpleNamespace(collect=lambda: setattr(board, "collected", board.collected + 1)),
             "uselect": types.SimpleNamespace(poll=Poll, POLLIN=1),
         }

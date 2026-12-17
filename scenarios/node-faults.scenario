@@ -4,6 +4,7 @@
 Title: A node through the ECU's faults
 About: The simulated 420R for 40 s: silent for 4 s, then rows out of order, short, all 0xFF, and frames on an unknown ID.
 Needs: a CAN node acknowledging (LISTEN ACK), and its display showing made-up values
+Mode: LISTEN ACK
 
 simulate 420R for 40 s
   fault silent at 5 s for 4 s
