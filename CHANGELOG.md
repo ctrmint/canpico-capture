@@ -9,6 +9,19 @@
   - Refuses to run without `--bench`, warns every time, skips rather than waits on a full
     transmit queue, and always leaves the CANPico offline.
   - It's the 2026-11-27 replay rig made into a tested command.
+- **Replay always leaves the CANPico offline, and goes faster (#10, #11, CAP-09):**
+  - **The CANPico goes offline by itself** 2 s after the laptop stops talking to it, so a
+    killed or crashed replay no longer leaves it online, resending.
+  - **Ctrl-C, SIGTERM and SIGHUP stop it cleanly,** also when it was started in the
+    background, where SIGINT used to be ignored.
+  - **It stops when nothing acknowledges,** after 6 s, and says why.
+  - **No more write timeouts at high rates:** the laptop never waits on USB. Frames the
+    CANPico can't take in time are dropped as late and counted.
+  - **About 1,000 frames a second,** up from about 370: frames go over in batches, as
+    `CANFrame.from_bytes` records.
+  - **The recorded order is kept:** frames go through the controller's FIFO queue.
+  - **"sent" now counts frames acknowledged on the bus,** not frames queued.
+  - `--help` says `--seconds` is a stretch of the recording, not a run time.
 
 ## 1.0 (2026-11-28)
 

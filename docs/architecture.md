@@ -37,20 +37,45 @@ about 400 frames a second, roughly 12 KB/s over USB.
 ## Replay (`canpico_replay.py`, bench only)
 
 The same idea in the other direction. The script uploads a small replayer through the raw
-REPL, which sets the controller to normal mode and reads one line per frame from USB:
+REPL, which sets the controller to normal mode and reads lines from USB (#10, #11):
 
 | Line | Direction | Meaning |
 |---|---|---|
 | `READY` | CANPico to laptop | The replayer is running |
-| `T <id hex> <ext 0/1> <data hex>` | Laptop to CANPico | Send this frame now, if there's room in the transmit queue; otherwise count it as skipped |
+| `B <hex>` | Laptop to CANPico | Send these frames now: up to 16 records of 19 bytes, in the layout `CANFrame.from_bytes` takes. As many as the transmit FIFO has room for go to `send_frames(…, fifo=True)`; the rest are counted as skipped |
+| `K` | Laptop to CANPico | Keep-alive: the laptop is still there |
 | `END` | Laptop to CANPico | Stop |
-| `S <sent> <skipped> <controller status>` | CANPico to laptop | Once a second while frames arrive, and at the end |
-| `OFFLINE` | CANPico to laptop | The controller is offline (its `finally` block, also after Ctrl-C) |
+| `S <queued> <sent> <skipped> <bad> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. `sent` counts transmit events: frames that went out and were acknowledged. `bad` counts damaged lines |
+| `OFFLINE end` or `OFFLINE quiet` | CANPico to laptop | The controller is offline (its `finally` block, also after Ctrl-C or an error) |
 
-- **Timing is kept on the laptop.** Each line is written when its frame's time comes,
-  relative to the first frame and scaled by `--speed`, in small batches.
-- **The CANPico never waits:** `send_frame` is called only when `get_send_space()` is above
-  0. A send that waited on a full queue was what hung the first version of the rig.
+- **Timing is kept on the laptop.** The frames due at each pass, every 2 ms or so, go in
+  one `B` line, relative to the first frame and scaled by `--speed`.
+- **The record layout** was found on the board (2026-12-16; the manual doesn't give it):
+  byte 0 bit 0 marks a remote frame; byte 1 is the DLC; bytes 7–10 are a big-endian word
+  whose bit 29 marks a 29-bit ID, bits 28–18 hold an 11-bit ID (or a 29-bit ID's top 11
+  bits) and bits 17–0 the rest of a 29-bit ID; bytes 11–18 are the data.
+- **The FIFO queue keeps the recorded order.** The default priority queue sends the lowest ID
+  first, so a batch's 11-bit frames would overtake its 29-bit ones.
+- **Neither side waits:**
+  - **The CANPico** queues only what the transmit FIFO has room for, and counts the rest as
+    skipped. A send that waited on a full queue was what hung the first version of the rig.
+  - **The laptop** writes without blocking. While earlier lines are still on their way (more
+    than 3840 bytes in the USB serial driver, which counts each buffer in use as 1280), due
+    frames wait and share the next line; a frame more than 50 ms behind its time is dropped
+    as late. A blocking write is what crashed replay at high rates (#10).
+- **The CANPico goes offline by itself** when no line has arrived for 2 s, so it doesn't stay
+  online if the laptop side is killed or crashes (#10, #11). The laptop writes `K` at least
+  every 0.5 s through gaps in the recording.
+- **Stopping:** Ctrl-C, SIGTERM and SIGHUP (unless ignored, as under `nohup`) end the replay
+  the same way: `END`, then the last status and `OFFLINE`; if that doesn't come within 3 s,
+  Ctrl-C to the board. SIGINT is handled even when the shell started the replay in the
+  background, where it arrives ignored (#11).
+- **Nothing acknowledging:** if frames stay queued with none sent for 6 s, the replay stops
+  and says so. A CAN node acknowledges only after its bitrate search, which can take about 4 s.
+- **Speed:** about 1,000 frames a second at most (bench, 2026-12-16). The board's USB reading
+  is the limit: about 60 KB/s, and a line costs about 0.7 ms plus 16 µs a character. The
+  first version, one frame per line split with `str.split()` (1.2 ms on the board), managed
+  about 370.
 
 ## Timestamps
 
@@ -83,4 +108,4 @@ One line per frame, in `candump -L` style:
 
 - **Classical CAN only.** The CANPico library can do CAN FD, but the car doesn't use it.
 - **One bitrate profile per rate:** Canis Labs' `BITRATE_*_75` (a 75% sample point).
-- **Not yet measured:** recording at the car's rate. Sending at that rate worked in the bench replays.
+- **Not yet measured:** recording at the car's rate. Replay sends up to about 1,000 frames a second.

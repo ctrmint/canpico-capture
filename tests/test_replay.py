@@ -4,6 +4,8 @@ The recordings are built here from made-up frames, with writers written from the
 pcapng and LINKTYPE_CAN_SOCKETCAN layouts, independent of the code under test. No
 recording of a real car is used or committed (TEST-01).
 """
+import os
+import signal
 import struct
 import sys
 from pathlib import Path
@@ -141,73 +143,232 @@ def test_select_window_ids_and_remote():
     assert all(0.045 <= f.t - 1000.0 < 0.145 for f in chosen) and len(chosen) == 10
 
 
-def test_play_keeps_the_recorded_timing():
-    """Each line goes out no earlier than its time, scaled by --speed."""
+def decode_lines(text):
+    """The frames in B lines, read with the record layout probed on the board (see
+    test_replay_board.py): (id, extended, data) each."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith("B "):
+            raw = bytes.fromhex(line[2:])
+            for i in range(0, len(raw), 19):
+                rec = raw[i:i + 19]
+                word = int.from_bytes(rec[7:11], "big")
+                ext = bool(word >> 29 & 1)
+                out.append((word & 0x1FFFFFFF if ext else word >> 18 & 0x7FF, ext, rec[11:11 + rec[1]]))
+    return out
+
+
+class Port:
+    """For play() alone, on a clock the test moves. backlog(now): the bytes the driver still holds."""
+    in_waiting = 0
+
+    def __init__(self, backlog):
+        self.backlog = backlog
+
+    @property
+    def out_waiting(self):
+        return self.backlog()
+
+    def read(self, n=1):
+        return b""
+
+
+def run_play(chosen, speed=1.0, loop=False, accept=None, status=None, backlog=None):
+    """Play through Port on a fake clock that moves 1 ms per sleep. accept(now, data) says how
+    many bytes the port takes; status(now) gives the replayer's lines; backlog(now) the bytes
+    still in the driver. Returns (writes, state)."""
     now = [0.0]
     writes = []
+    port = Port(lambda: backlog(now[0]) if backlog else 0)
 
-    class Port:
-        in_waiting = 0
+    def send(data):
+        n = len(data) if accept is None else accept(now[0], data)
+        if n:
+            writes.append((now[0], data[:n]))
+        return n
 
-        def read(self, n=1):
-            return b""
-
-        def write(self, b):
-            writes.append((now[0], b.decode()))
+    if status:
+        port.in_waiting = 1
+        port.read = lambda n=1: status(now[0]).encode()
 
     def sleep(dt):
         now[0] += 0.001
 
+    state = cr.play(port, chosen, speed=speed, loop=loop, clock=lambda: now[0], sleep=sleep, show=False, send=send)
+    return writes, state
+
+
+def test_play_keeps_the_recorded_timing():
+    """Each frame goes out no earlier than its time, scaled by --speed, and in order."""
     chosen, _ = cr.select(frames())
-    handed, rounds, _, _ = cr.play(Port(), chosen, speed=2.0, loop=False, clock=lambda: now[0], sleep=sleep, show=False)
-    assert handed == len(chosen) and rounds == 1
-    sent = [(t, line) for t, b in writes for line in b.splitlines()]
-    assert len(sent) == len(chosen)
-    for (t, line), f in zip(sent, chosen):
-        assert line == cr.line_for(f).strip()
+    writes, state = run_play(chosen, speed=2.0)
+    assert state["handed"] == len(chosen) and state["rounds"] == 1 and state["late"] == 0
+    sent = [(t, f) for t, b in writes for f in decode_lines(b.decode())]
+    assert [f for _, f in sent] == [(f.id, f.ext, f.data) for f in chosen]
+    for (t, _), f in zip(sent, chosen):
         assert t * 2.0 >= (f.t - chosen[0].t) - 1e-9          # never early
         assert t * 2.0 <= (f.t - chosen[0].t) + 0.004          # and not late beyond a step
 
 
+def test_partial_writes_go_out_whole_and_in_order():
+    """The port takes 7 bytes at a time: every byte still goes, in order, and nothing waits."""
+    chosen, _ = cr.select(frames())
+    writes, state = run_play(chosen, speed=20.0, accept=lambda now, data: min(7, len(data)))
+    text = (b"".join(b for _, b in writes) + state["outbox"]).decode()   # finish() sends the rest
+    handed = [(f.id, f.ext, f.data) for f in chosen if (f.id, f.ext, f.data) in decode_lines(text)]
+    assert decode_lines(text) == handed and len(handed) == state["handed"]
+    assert state["handed"] + state["late"] == len(chosen) and state["late"] > 0
+
+
+def test_frames_wait_for_a_busy_link_then_share_a_line_or_count_as_late():
+    """#10: while the link is busy, due frames wait; any more than LATE behind are dropped as late."""
+    fs = [cr.Frame(i * 0.001, 0x100 + i, False, False, bytes([i])) for i in range(200)]
+    busy_until = 0.120
+    writes, state = run_play(fs, backlog=lambda now: cr.BACKLOG + 1 if now < busy_until else 0)
+    sent = [f for _, b in writes for f in decode_lines(b.decode())]
+    late = state["late"]
+    assert 60 <= late <= 75                                    # behind by more than LATE (50 ms) when it freed
+    assert sent == [(f.id, f.ext, f.data) for f in fs[late:]]   # the rest in order, nothing twice
+    first = writes[0]
+    assert first[0] >= busy_until and len(decode_lines(first[1].decode())) > 1   # the waiting frames together
+
+
+def test_a_backlog_in_the_driver_counts_as_busy():
+    fs = [cr.Frame(i * 0.001, 0x100, False, False, b"") for i in range(100)]
+    _, state = run_play(fs, backlog=lambda now: cr.BACKLOG + 1)
+    assert state["handed"] == 0 and state["late"] > 40
+
+
+def test_keepalives_through_a_gap():
+    """A 3 s gap in the recording: the laptop still writes at least every KEEPALIVE."""
+    fs = [cr.Frame(0.0, 0x100, False, False, b""), cr.Frame(3.0, 0x101, False, False, b"")]
+    writes, _ = run_play(fs)
+    times = [t for t, _ in writes]
+    assert max(b - a for a, b in zip(times, times[1:])) <= cr.KEEPALIVE + 0.002
+    assert sum(b == b"K\n" for _, b in writes) >= 5
+
+
+def test_stops_when_nothing_acknowledges():
+    """#11: frames queued, none sent, for NO_ACK seconds."""
+    fs = [cr.Frame(i * 0.02, 0x100, False, False, b"") for i in range(1000)]
+
+    def status(now):
+        q = int(now / 0.02) + 1
+        return f"S {q} 0 0 0 CAN(mode=CAN_MODE_NORMAL, TEC=128, REC=0, Error Passive)\n"
+
+    with pytest.raises(cr.Stopped) as e:
+        run_play(fs, status=status)
+    assert e.value.failed and "acknowledged" in str(e.value)
+    assert f"{cr.NO_ACK:g} s" in str(e.value)
+
+
+def test_a_slow_start_isnt_mistaken_for_no_acknowledgement():
+    """A CAN node acknowledges only after its bitrate search: sent moving again resets the wait."""
+    fs = [cr.Frame(i * 0.02, 0x100, False, False, b"") for i in range(500)]
+
+    def status(now):
+        q = int(now / 0.02) + 1
+        sent = 0 if now < cr.NO_ACK - 1 else q - 1
+        return f"S {q} {sent} 0 0 CAN(mode=CAN_MODE_NORMAL, TEC=0, REC=0)\n"
+
+    _, state = run_play(fs, status=status)
+    assert state["handed"] == 500
+
+
 class FakeReplayer:
-    """A serial port that behaves like the CANPico running the replayer."""
+    """A serial port that behaves like the CANPico running the replayer. Lines arrive through a
+    real pipe as well (play writes with os.write on the port's descriptor). It reads the B lines'
+    records with the layout probed on the board, and answers END with its counts and OFFLINE.
+    Class settings: skipped (frames it reports skipped), acked (whether queued frames get sent),
+    answer_end (False: only Ctrl-C gets an answer), deaf (nothing gets an answer once started),
+    on_line(port, n) after each B line."""
     last = None
     skipped = 0
+    acked = True
+    answer_end = True
+    deaf = False
+    on_line = None
 
     def __init__(self, *args, **kwargs):
         self.written = b""
         self.out = b""
         self.running = False
-        self.lines = []
+        self.partial = b""
+        self.frames = []
+        self.keepalives = 0
         self.closed = False
+        self.out_waiting = 0
+        self.r, self.w = os.pipe()
+        os.set_blocking(self.r, False)
         FakeReplayer.last = self
+
+    def fileno(self):
+        return self.w
+
+    def _pump(self):
+        while True:
+            try:
+                b = os.read(self.r, 65536)
+            except BlockingIOError:
+                return
+            if not b:
+                return
+            self._take(b)
 
     @property
     def in_waiting(self):
+        self._pump()
         return len(self.out)
 
     def read(self, n=1):
+        self._pump()
         b, self.out = self.out[:n], self.out[n:]
         return b
 
     def write(self, b):
-        self.written += b
-        if b.endswith(b"\x04") and not self.running:
-            self.running = True
-            self.out += b"READY\n"
-        elif self.running and b == b"\x03":
-            self.out += b"OFFLINE\n"
-        elif self.running:
-            for line in b.decode().splitlines():
-                if line.startswith("T "):
-                    self.lines.append(line)
-                elif line == "END":
-                    sent = len(self.lines) - FakeReplayer.skipped
-                    self.out += (f"S {sent} {FakeReplayer.skipped} CAN(mode=CAN_MODE_NORMAL, TEC=0, REC=0)\n"
-                                 "OFFLINE\n").encode()
+        self._pump()
+        self._take(b)
         return len(b)
 
+    def _status(self):
+        queued = len(self.frames) - FakeReplayer.skipped
+        sent = queued if FakeReplayer.acked else 0
+        tec = "TEC=0, REC=0" if FakeReplayer.acked else "TEC=128, REC=0, Error Passive"
+        return f"S {queued} {sent} {FakeReplayer.skipped} 0 CAN(mode=CAN_MODE_NORMAL, {tec})\n".encode()
+
+    def _take(self, b):
+        self.written += b
+        if not self.running:
+            if b.endswith(b"\x04"):
+                self.running = True
+                self.out += b"READY\n"
+            return
+        if FakeReplayer.deaf:
+            return
+        if b == b"\x03":
+            self.out += b"OFFLINE end\n"
+            return
+        if b == b"\x02":
+            return
+        self.partial += b
+        *lines, self.partial = self.partial.split(b"\n")
+        for line in lines:
+            text = line.decode()
+            if text.startswith("B "):
+                self.frames += decode_lines(text)
+                if not FakeReplayer.acked:
+                    self.out += self._status()
+                if FakeReplayer.on_line:
+                    FakeReplayer.on_line(self, len(self.frames))
+            elif text == "K":
+                self.keepalives += 1
+            elif text == "END" and FakeReplayer.answer_end:
+                self.out += self._status() + b"OFFLINE end\n"
+
     def close(self):
+        if not self.closed:
+            os.close(self.r)
+            os.close(self.w)
         self.closed = True
 
 
@@ -215,36 +376,42 @@ class FakeReplayer:
 def fake(monkeypatch):
     monkeypatch.setattr(cr.serial, "Serial", FakeReplayer)
     monkeypatch.setattr(cr.time, "sleep", lambda s: None)
-    FakeReplayer.skipped = 0
-    return FakeReplayer
+    monkeypatch.setattr(cr, "END_WAIT", 0.2)
+    FakeReplayer.skipped, FakeReplayer.acked, FakeReplayer.answer_end = 0, True, True
+    FakeReplayer.deaf, FakeReplayer.on_line = False, None
+    yield FakeReplayer
+    FakeReplayer.on_line = None
+
+
+def recording(tmp_path):
+    p = tmp_path / "r.log"
+    p.write_text(candump_text(MADE_UP))
+    return p
 
 
 def test_refuses_without_bench(tmp_path, fake, capsys):
-    p = tmp_path / "r.log"
-    p.write_text(candump_text(MADE_UP))
     FakeReplayer.last = None
     with pytest.raises(SystemExit) as e:
-        cr.main([str(p), "--port", "x"])
+        cr.main([str(recording(tmp_path)), "--port", "x"])
     assert "--bench" in str(e.value) and "never to a car" in str(e.value)
     assert FakeReplayer.last is None                      # the port was never opened
 
 
 def test_replay_end_to_end(tmp_path, fake, capsys):
-    p = tmp_path / "r.log"
-    p.write_text(candump_text(MADE_UP))
-    cr.main(["--bench", "--speed", "20", "--port", "x", str(p)])
+    cr.main(["--bench", "--speed", "20", "--port", "x", str(recording(tmp_path))])
     port = FakeReplayer.last
     code = port.written.split(b"\x01", 1)[1]
     assert b"mode=CAN.NORMAL" in code and b"BITRATE_500K_75" in code
     assert b"CAN(mode=CAN.OFFLINE)" in code               # the replayer always goes offline
-    assert b"if c.get_send_space() > 0:" in code and b"skipped += 1" in code   # never waits on a full queue
+    assert b"fifo=True" in code and b"skipped +=" in code  # in order, never waiting on a full queue
+    assert f">= {cr.QUIET_MS}:".encode() in code            # and by itself when the laptop goes quiet
     data = [f for f in frames() if not f.rtr]
-    assert port.lines == [cr.line_for(f).strip() for f in data]
-    assert b"END\n" in port.written and port.written.endswith(b"\x02") and port.closed
+    assert port.frames == [(f.id, f.ext, f.data) for f in data]
+    assert b"\nEND\n" in port.written and port.written.endswith(b"\x02") and port.closed
     out = capsys.readouterr().out
     assert cr.WARNING in out
     assert "1 remote frames left out" in out
-    assert f"sent {len(data)}, skipped 0" in out and "The CANPico is offline." in out
+    assert f"sent {len(data)}, skipped 0, late 0" in out and "The CANPico is offline." in out
 
 
 def test_id_filter_and_bitrate(tmp_path, fake):
@@ -253,13 +420,87 @@ def test_id_filter_and_bitrate(tmp_path, fake):
     cr.main(["--bench", "--speed", "20", "--id", "0CBE1101", "--id", "0x7DF", "--bitrate", "250000", "--port", "x", str(p)])
     port = FakeReplayer.last
     assert b"BITRATE_250K_75" in port.written
-    assert port.lines == ["T cbe1101 1 100b0100000000f9", "T 7df 0 020100"]
+    assert port.frames == [(0x0CBE1101, True, bytes.fromhex("100b0100000000f9")), (0x7DF, False, bytes.fromhex("020100"))]
 
 
 def test_skips_are_explained(tmp_path, fake, capsys):
-    p = tmp_path / "r.log"
-    p.write_text(candump_text(MADE_UP))
     FakeReplayer.skipped = 5
-    cr.main(["--bench", "--speed", "20", "--port", "x", str(p)])
+    cr.main(["--bench", "--speed", "20", "--port", "x", str(recording(tmp_path))])
     out = capsys.readouterr().out
-    assert "skipped 5" in out and "nothing on the bus acknowledged them" in out
+    assert "skipped 5" in out and "Skipped frames found the transmit queue full" in out
+
+
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_a_signal_stops_it_cleanly_even_from_the_background(tmp_path, fake, capsys, sig):
+    """#11: started with '&', SIGINT arrives ignored; SIGTERM used to end it with no clean-up."""
+    sig = getattr(signal, sig)
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)       # as a shell's '&' leaves it
+    try:
+        def on_line(port, n):
+            assert n < 5000, "the signal didn't stop it"
+            if n >= 5:
+                os.kill(os.getpid(), sig)
+        FakeReplayer.on_line = on_line
+        cr.main(["--bench", "--loop", "--port", "x", str(recording(tmp_path))])
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN   # put back as it was
+    finally:
+        signal.signal(signal.SIGINT, before)
+    port = FakeReplayer.last
+    assert b"\nEND\n" in port.written and port.closed
+    out = capsys.readouterr().out
+    assert f"Stopped by {sig.name}." in out and "The CANPico is offline." in out
+
+
+def test_hangup_stays_ignored_under_nohup(tmp_path, fake):
+    seen = []
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        FakeReplayer.on_line = lambda port, n: seen.append(signal.getsignal(signal.SIGHUP))
+        cr.main(["--bench", "--speed", "20", "--port", "x", str(recording(tmp_path))])
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert seen and all(h is signal.SIG_IGN for h in seen)
+
+
+def test_nothing_acknowledging_stops_it_with_the_reason(tmp_path, fake, capsys, monkeypatch):
+    monkeypatch.setattr(cr, "NO_ACK", 0.05)
+    FakeReplayer.acked = False
+    with pytest.raises(SystemExit) as e:
+        cr.main(["--bench", "--loop", "--port", "x", str(recording(tmp_path))])
+    assert e.value.code == 1
+    out = capsys.readouterr().out
+    assert "Stopped: nothing on the bus acknowledged a frame" in out and "can ack on" in out
+    assert "The CANPico is offline." in out and b"\nEND\n" in FakeReplayer.last.written
+
+
+def test_no_answer_to_end_interrupts_it(tmp_path, fake, capsys):
+    FakeReplayer.answer_end = False
+    cr.main(["--bench", "--speed", "20", "--port", "x", str(recording(tmp_path))])
+    port = FakeReplayer.last
+    assert port.written.endswith(b"\nEND\n\x03\x02")       # END, then Ctrl-C, then back to the REPL
+    assert "The CANPico is offline." in capsys.readouterr().out
+
+
+def test_no_answer_at_all_says_so(tmp_path, fake, capsys):
+    FakeReplayer.deaf = True
+    with pytest.raises(SystemExit) as e:
+        cr.main(["--bench", "--speed", "20", "--port", "x", str(recording(tmp_path))])
+    assert e.value.code == 1
+    out = capsys.readouterr().out
+    assert "didn't confirm it's offline" in out and f"{cr.QUIET_MS // 1000} s" in out
+
+
+def test_losing_the_port_is_reported(tmp_path, fake, capsys, monkeypatch):
+    def gone(s, data):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(cr, "try_write", gone)
+    with pytest.raises(SystemExit) as e:
+        cr.main(["--bench", "--speed", "20", "--port", "x", str(recording(tmp_path))])
+    assert e.value.code == 1
+    assert "Stopped: lost the CANPico" in capsys.readouterr().out
+
+
+def test_seconds_help_says_it_is_a_stretch_not_a_run_time(capsys):
+    with pytest.raises(SystemExit):
+        cr.main(["--help"])
+    assert "not a run time" in " ".join(capsys.readouterr().out.split())

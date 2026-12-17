@@ -39,9 +39,9 @@ make venv                                   # once: a local Python with pyserial
 ```
 
 It reads pcap, pcapng, `candump -L` logs and `mbetool can-dump` CSV, and keeps the recorded
-timing (`--speed`, `--start`, `--seconds`). It refuses to run without `--bench`, skips a
-frame rather than wait when nothing acknowledges, and leaves the CANPico offline. Details
-are in [docs/using-it.md](docs/using-it.md).
+timing and order (`--speed`, `--start`, `--seconds`), up to about 1,000 frames a second. It
+refuses to run without `--bench`, never waits, stops when nothing acknowledges, and leaves the
+CANPico offline, even if it's killed. Details are in [docs/using-it.md](docs/using-it.md).
 
 `--bitrate` takes 125000, 250000, 500000 (the default) or 1000000.
 
