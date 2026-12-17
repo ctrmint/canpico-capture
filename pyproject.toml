@@ -22,3 +22,4 @@ canpico-replay = "canpico_replay:main"
 
 [tool.setuptools]
 py-modules = ["canpico_capture", "canpico_replay"]
+packages = ["canpico"]

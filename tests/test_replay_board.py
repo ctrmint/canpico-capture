@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-import canpico_replay as cr  # noqa: E402
+from canpico import replayer  # noqa: E402
+from canpico.files import Frame  # noqa: E402
 
 
 def decode_record(rec):
@@ -110,7 +111,7 @@ class Board:
             monkeypatch.setitem(sys.modules, name, mod)
         monkeypatch.setattr(sys, "stdin", self.stdin)
         monkeypatch.setattr(sys, "stdout", self.stdout)
-        code = cr.REPLAY_CODE.format(profile="BITRATE_500K_75", quiet_ms=cr.QUIET_MS)
+        code = replayer.code("BITRATE_500K_75")
         try:
             exec(compile(code, "<replayer>", "exec"), {"__name__": "replayer"})
         finally:
@@ -123,26 +124,26 @@ class Board:
         return tuple(int(x) for x in last.split()[1:5])
 
 
-FRAMES = [cr.Frame(0, 0x123, False, False, b"\x01\x02"), cr.Frame(0, 0x0CBB0001, True, False, bytes(range(8))),
-          cr.Frame(0, 0x7FF, False, False, b""), cr.Frame(0, 0x1FFFFFFF, True, False, b"\xff" * 8),
-          cr.Frame(0, 0x000, False, False, b"\x00")]
+FRAMES = [Frame(0, 0x123, False, False, b"\x01\x02"), Frame(0, 0x0CBB0001, True, False, bytes(range(8))),
+          Frame(0, 0x7FF, False, False, b""), Frame(0, 0x1FFFFFFF, True, False, b"\xff" * 8),
+          Frame(0, 0x000, False, False, b"\x00")]
 
 
 def b_lines(frames, at=0):
-    return [(at, ln) for ln in cr.lines_for(frames).decode().splitlines()]
+    return [(at, ln) for ln in replayer.lines_for(frames).decode().splitlines()]
 
 
 def test_records_match_the_boards_layout():
     for f in FRAMES:
-        rec = cr.record_for(f)
+        rec = replayer.record_for(f)
         assert decode_record(rec) == (f.id, f.ext, False, f.data)
         assert rec[2:7] == bytes(5)
 
 
 def test_lines_hold_at_most_per_line_frames():
-    many = [cr.Frame(0, i, False, False, bytes([i])) for i in range(cr.PER_LINE * 2 + 3)]
-    lines = cr.lines_for(many).decode().splitlines()
-    assert [len(ln) for ln in lines] == [2 + 38 * cr.PER_LINE] * 2 + [2 + 38 * 3]
+    many = [Frame(0, i, False, False, bytes([i])) for i in range(replayer.PER_LINE * 2 + 3)]
+    lines = replayer.lines_for(many).decode().splitlines()
+    assert [len(ln) for ln in lines] == [2 + 38 * replayer.PER_LINE] * 2 + [2 + 38 * 3]
     assert all(ln.startswith("B ") for ln in lines)
 
 
@@ -158,7 +159,7 @@ def test_goes_offline_by_itself_when_the_laptop_goes_quiet(monkeypatch):
     """#10, #11: the laptop side crashed or was killed; nothing more arrives."""
     b = Board(b_lines(FRAMES[:2], at=100)).run(monkeypatch)
     assert b.out.endswith("OFFLINE quiet\n") and b.modes[-1] == (None, "OFFLINE")
-    assert cr.QUIET_MS <= b.now - 100 < cr.QUIET_MS + 100
+    assert replayer.QUIET_MS <= b.now - 100 < replayer.QUIET_MS + 100
     assert b.status()[:2] == (2, 2)
 
 

@@ -30,13 +30,15 @@ format, not from the code under test.
 | The recorder failing on the board | The board's error quoted, exit status 1 | CAP-05 |
 | No answer | No answer to `END`: Ctrl-C, then offline. No answer at all: it says so, exit status 1 | CAP-05 |
 | A lost port | Reported, exit status 1 | CAP-05 |
+| A file that can't be written | Reported without a traceback, after the CANPico is stopped (#20) | CAP-05 |
+| The node's ECU simulator | `find_port`, `PROFILES` and `stop` are still in `canpico_capture` (#20) | CAP-11 |
 
 Mutation checks when the tests were written: losing the 32-bit wrap, and dropping
 the 29-bit flag, each fail a test.
 
 ### The recorder's own code (`tests/test_capture_board.py`)
 
-`PICO_CODE`, the MicroPython the board runs, executed under CPython with stand-ins for `rp2`,
+`canpico.recorder.CODE`, the MicroPython the board runs, executed under CPython with stand-ins for `rp2`,
 `utime`, `ubinascii` and `uselect`, and a clock the stand-ins move: each pass of the loop costs
 1 ms. Their `recv(as_bytes=True)` hands out at most 13 records a call, as the board does; their
 text output refuses to be used.
@@ -90,10 +92,12 @@ the code under test.
 | A lost port | Reported, exit status 1 | CAP-09 |
 | Skips explained | Skipped frames are reported with the likely cause | CAP-09 |
 | `--help` | `--seconds` is a stretch of the recording, not a run time | CAP-08 |
+| A port that can't be opened | Reported without a traceback (#20) | CAP-09 |
+| A signal while the replayer starts | It still ends with `END` and the CANPico offline (#20) | CAP-09 |
 
 ### The replayer's own code (`tests/test_replay_board.py`)
 
-`REPLAY_CODE`, the MicroPython the board runs, executed under CPython with stand-ins for
+`canpico.replayer.CODE`, the MicroPython the board runs, executed under CPython with stand-ins for
 `rp2`, `utime`, `ubinascii` and `uselect`, and a clock the stand-ins move. Their
 `CANFrame.from_bytes` reads the 19-byte layout probed on the board on 2026-12-16; their
 transmit queue only accepts `fifo=True`, and refuses more frames than it has room for.
@@ -128,6 +132,32 @@ And for #10 and #11 (2026-12-16), each of these 15 fails a test:
 
 The first three, with only the board tests run, each fail one of those too.
 
+### The core on its own (`tests/test_core.py`, #20)
+
+The core as the app will use it, through the same fake boards: events instead of printing, a
+stop requested from another thread instead of a signal, and one session per port.
+
+| Test | Shows | Requirement |
+|---|---|---|
+| Events | A recording gives `Started` (rate, mode, files), then `Progress` once a second with the counts and the four busiest IDs, and prints nothing | CAP-04, CAP-11 |
+| A stop from another thread | A recording and a looping replay, each run off the main thread, stop cleanly (`END`, offline, port closed) when asked; the core leaves the signal handlers alone | CAP-05, CAP-09, CAP-11 |
+| One session per port | A second session on a port in use, or on a `/dev/serial/by-id` link to it, is refused before anything is opened; the port is free again once closed | CAP-11 |
+| A program that doesn't start | `BoardError` quotes the board; Ctrl-C and back to the REPL; the port freed; no file written | CAP-05 |
+| A file that can't be written | The CANPico is stopped first, and the port freed | CAP-05 |
+| Signals | SIGTERM requests a stop; a second signal doesn't change the reason; the handlers are put back | CAP-05 |
+| No GTK | The core and the command line import without `gi` | CAP-11 |
+
+**The command line unchanged (#20).** A one-off comparison when the core was written ran the old
+and the new `./capture` and `./replay` through these fake boards, in 41 cases: each option, every
+kind of loss, the board going offline by itself or failing, no answer, a lost port, each signal,
+`--help`, and the refusals. stdout, the exit status, the pcap and the log were compared, with
+times masked. 38 were identical. The other 3 are the deliberate changes: a file that can't be
+written, a port that can't be opened, and a signal while the replayer starts.
+
+Mutation checks for #20, each of which fails a test: the recording or the replay ignoring a stop
+request; no claim on the port; claiming by name rather than by device; not freeing the port on
+close; a file error without stopping the board.
+
 ## On hardware
 
 | Check | How | Pass | Status |
@@ -139,6 +169,7 @@ The first three, with only the board tests run, each fail one of those too.
 | **In the car, listen-only** | The logger project's ADR 0009 stage 1, with Easimap reading | The ECU's broadcast and Easimap's traffic, and no frames from the dash. The CANPico's error counters stay at 0 | **Done in part, 2026-11-27.** At the 420R's OBD port with Easimap reading, it recorded the ECU's broadcast and Easimap's requests and replies, about 550 frames a second, and `mbetool can-summary` read the file. The dash wasn't on the bus, and the error counters weren't noted, so those two points are still to show |
 | **Replay into a device** | `./replay --bench` of a recording into the dash or a CAN node, wired straight to it, with the device acknowledging | The device locks onto the broadcast and shows its values. The summary shows 0 skipped and the CANPico's counters at 0 | To do with `./replay`. **The scratch rig did this on 2026-11-27:** 19,793 frames in 56.8 s and 13,795 in 32.7 s into the dash, with 0 skipped and TEC and REC at 0 |
 | **Replay safety and speed (#10, #11)** | `./replay --bench` into a caterham-can-node wired straight to the CANPico, made-up frames on `0x123` and `0x1ABCDE01` (never the broadcast's ID). The node acknowledging (`can ack on`), or not (`can ack off`) | At any rate: no crash, frames sent or counted, and the CANPico offline at the end. Order kept. Offline whatever stops the laptop side | **Done 2026-12-16** (bench). Acknowledging: 400 and 1,000 frames a second for 15 s, all sent (14,985 of 15,000 at 1,000; 15 late); 1,500 to 3,000 a second, about 1,000 a second sent, the rest late, offline each time. 5,000 frames at 1,000 a second read back from the node's own log: all there, in order, no repeats. Started as with `&` (SIGINT ignored): SIGINT and SIGTERM stopped it in 0.06 s, offline. 5 minutes at 50 a second: 0 skipped, 0 late. Not acknowledging: it stopped itself after 6.5 s with the reason, offline. `kill -9`: the node saw the CANPico's resends end about 2.2 s later (three runs). With the laptop silent and the port open, `OFFLINE quiet` came 2.06 s after the last line |
+| **The core (#20)** | The new `./capture` and `./replay` with the CANPico on a caterham-can-node in LISTEN ACK, made-up frames on `0x123` and `0x18FF0001` (never the ECU's IDs) | The same results as before the core | **Done 2026-12-17** (bench). Recording listen-only, 5 s on a quiet bus: 0 frames, offline, exit 0. Replay of 600 frames at 100 a second: all sent; while the node was still finding the bitrate, 311 skipped and 289 sent, as before. 4,000 frames at 800 a second: all sent in 5.1 s, none late or skipped. A looping replay started from a background shell (SIGINT ignored): SIGINT stopped it in 0.4 s, 15,181 of 15,181 sent, offline. A recording stopped by SIGTERM: 0.31 s, offline, exit 0. Not checked: a recording with traffic on the bus |
 | **Always offline afterwards (#16)** | `./capture --bench-beacon` into a caterham-can-node, stopped by SIGINT (started with SIGINT ignored, as by a shell's `&`), SIGTERM, SIGHUP and `kill -9`; `kill -9` also during an error flood (`can ack off`), with the CANPico writing all the time to a port nobody reads. The node's frame count shows when the beacon stops. Also `--seconds`, and pulling the USB cable mid-recording | Offline each time, said so, and a later recording starts cleanly. After `kill -9`, the beacon stops within about 2 s. With USB pulled, the board restarts with CAN off | **Done 2026-12-17 in part** (bench). SIGINT, SIGTERM and SIGHUP: each stopped it in 0.26 s with exit status 0 and "The CANPico is offline.", and the node saw no beacon frame after it. `kill -9` on a quiet bus: the beacon had stopped by the node's first reading, 1.6 s after. During the flood: 191 more resends after the reading at 1.6 s, at about 3,200 a second, so it stopped about 1.7 s after. Every next recording started cleanly, and the CANPico answered at the REPL afterwards. `--seconds`: the 330 s POLL run, offline, exit status 0. **Not done:** pulling the USB cable |
 
 Keep the evidence (`can-summary` output, counts, the controller's status) with the

@@ -1,4 +1,4 @@
-"""The recorder's own code (canpico_capture.PICO_CODE), run here under CPython with stand-ins for
+"""The recorder's own code (canpico.recorder.CODE), run here under CPython with stand-ins for
 the CANPico's rp2, utime, ubinascii and uselect, and a clock the stand-ins move (#9).
 
 The stand-in's recv(as_bytes=True) behaves as the board's did when probed (2026-12-17): it
@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-import canpico_capture as cc  # noqa: E402
+from canpico import recorder  # noqa: E402
+from canpico.board import QUIET_MS  # noqa: E402
 
 
 def rec(i):
@@ -113,8 +114,7 @@ class Board:
             monkeypatch.setitem(sys.modules, name, mod)
         monkeypatch.setattr(sys, "stdin", self.stdin)
         monkeypatch.setattr(sys, "stdout", self.stdout)
-        code = cc.PICO_CODE.format(profile="BITRATE_500K_75", mode=self.mode, beacon=self.beacon,
-                                   calls=cc.CALLS, quiet_ms=cc.QUIET_MS)
+        code = recorder.code("BITRATE_500K_75", self.mode, self.beacon)
         try:
             exec(compile(code, "<recorder>", "exec"), {"__name__": "recorder"})
         finally:
@@ -148,7 +148,7 @@ def test_every_record_goes_out_in_numbered_lines_then_offline(monkeypatch):
     n = 0
     for first, rs in blocks:
         assert first == n, "each line says the number of its first record"
-        assert len(rs) <= 13 * cc.CALLS
+        assert len(rs) <= 13 * recorder.CALLS
         n += len(rs)
     assert b.last_count() == 400
     assert b.made == [("500K_75", "LISTEN_ONLY", True), (None, "OFFLINE", False)]
@@ -172,7 +172,7 @@ def test_error_events_are_asked_for_in_every_mode(monkeypatch):
 def test_goes_offline_by_itself_when_the_laptop_goes_quiet(monkeypatch):
     b = Board([(10, rec(1))], [(100, "K")]).run(monkeypatch)
     assert b.text().endswith("OFFLINE quiet\n") and b.made[-1][1] == "OFFLINE"
-    assert cc.QUIET_MS <= b.now - 100 <= cc.QUIET_MS + 2
+    assert QUIET_MS <= b.now - 100 <= QUIET_MS + 2
     assert b.last_count() == 1
 
 

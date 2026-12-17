@@ -18,6 +18,7 @@ import serial
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import canpico_capture as cc  # noqa: E402
+from canpico import board  # noqa: E402
 
 START_US = (1 << 32) - 2_000_000            # the CANPico's 32-bit timer wraps 2 s in
 CAN_EFF_FLAG = 0x80000000
@@ -188,9 +189,9 @@ class FakeCANPico:
 
 @pytest.fixture
 def fake(monkeypatch):
-    monkeypatch.setattr(cc.serial, "Serial", FakeCANPico)
-    monkeypatch.setattr(cc.time, "sleep", lambda s: None)
-    monkeypatch.setattr(cc, "END_WAIT", 0.2)
+    monkeypatch.setattr(board.serial, "Serial", FakeCANPico)
+    monkeypatch.setattr(board.time, "sleep", lambda s: None)
+    monkeypatch.setattr(board, "END_WAIT", 0.2)
     FakeCANPico.records, FakeCANPico.drop, FakeCANPico.damage = None, (), ()
     FakeCANPico.answer_end, FakeCANPico.deaf, FakeCANPico.offline_by_itself = True, False, None
     FakeCANPico.on_read = None
@@ -451,3 +452,31 @@ def test_losing_the_port_is_reported(tmp_path, fake, capsys):
     out = capsys.readouterr().out
     assert "Stopped: lost the CANPico (device reports readiness" in out
     assert "didn't confirm it's offline" in out and FakeCANPico.last.closed
+
+
+def test_an_output_file_that_cant_be_written_is_reported_and_the_board_stopped(tmp_path, fake):
+    """#20: it used to end in a traceback, with the CANPico left to go offline by itself."""
+    with pytest.raises(SystemExit) as e:
+        cc.main(["--port", "fake", "-o", str(tmp_path / "no" / "rec.pcap"), "--seconds", "0.3"])
+    assert str(e.value).startswith("Can't write the recording: [Errno 2]")
+    assert FakeCANPico.last.written.endswith(b"\x03\x02") and FakeCANPico.last.closed
+
+
+def test_the_nodes_ecu_simulator_still_finds_what_it_uses():
+    """caterham-can-node's tools/ecu_sim.py imports these from here until the simulator moves (#14)."""
+    assert cc.PROFILES[500000] == "BITRATE_500K_75" and callable(cc.find_port) and callable(cc.stop)
+
+
+def test_a_port_failing_after_offline_still_counts_as_offline(tmp_path, fake, capsys, monkeypatch):
+    """#20: the board said OFFLINE, then the port failed on the way back to the REPL. The summary
+    says it's offline, as replay's does; it used to say the CANPico didn't confirm it."""
+    class FailsAtTheEnd(FakeCANPico):
+        def write(self, b):
+            if b == b"\x02":
+                raise serial.SerialException("write failed: [Errno 5] Input/output error")
+            return super().write(b)
+    monkeypatch.setattr(board.serial, "Serial", FailsAtTheEnd)
+    run(tmp_path)
+    out = capsys.readouterr().out
+    assert "The CANPico is offline." in out and "didn't confirm" not in out
+    assert FailsAtTheEnd.last.closed
