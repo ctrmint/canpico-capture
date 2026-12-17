@@ -1,0 +1,17 @@
+# Faults in the simulated 420R's broadcast (CAP-18): the node's staleness and its decoder. The
+# broadcast goes on the 420R's own ID, 0x0CBB0001, so the node streams the made-up drive to its
+# display: run it only when that's wanted.
+Title: A node through the ECU's faults
+About: The simulated 420R for 40 s: silent for 4 s, then rows out of order, short, all 0xFF, and frames on an unknown ID.
+Needs: a CAN node acknowledging (LISTEN ACK), and its display showing made-up values
+
+simulate 420R for 40 s
+  fault silent at 5 s for 4 s
+  fault order at 13 s for 3 s
+  fault short 4 at 19 s for 3 s
+  fault ones at 25 s for 3 s
+  fault unknown 18FF0003 at 31 s for 3 s
+  expect faults = 5
+  expect held >= 190
+  expect skipped = 0
+  expect tec = 0

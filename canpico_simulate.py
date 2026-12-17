@@ -9,11 +9,18 @@ at once if another ECU's traffic appears on the bus.
     python3 canpico_simulate.py --bench                            # the 420R, a made-up drive
     python3 canpico_simulate.py --bench --car 620R --held           # the 620R (inferred), values held
     python3 canpico_simulate.py --bench --delay-ms 20 --unanswered 10 --seconds 60
+    python3 canpico_simulate.py --bench --fault "silent at 5 s for 3 s" --fault "late 300 ms at 10 s for 5 s"
 
 The board keeps the broadcast's timing itself (rows 1 to 4, 10 ms apart, every 80 ms) and
 answers read requests on 0x0CBE1101 on 0x0CBE0111, ISO-TP with no flow control, after
 --delay-ms, leaving --unanswered percent of them unanswered. The laptop only sends the values.
 --broadcast-id sends the broadcast on another ID, for a bench where the dash shouldn't show it.
+
+--fault injects a fault the CAN controller can make, from a time for a time: silent (no rows or
+answers, still acknowledging), noack (nothing sent or acknowledged), bitrate <bit/s>, unknown
+<ID> (frames on another ID in the gap), short <bytes> (short rows), zeros, ones, order (rows 4
+to 1), late <time>, missing or cut <bytes> (the answers). One at a time; the board ends each
+itself. At a wrong bitrate the board can't hear another ECU, so the car guard is blind then.
 
 **Something on the bus must acknowledge the frames:** the dash with acknowledging on, or a
 CAN node in an acknowledging mode. It stops after 6 s with nothing acknowledged.
@@ -27,14 +34,16 @@ Needs Python 3.8+ and pyserial.
 import argparse
 import sys
 
-from canpico import ecu, simulator
+from canpico import ecu, faults, simulator
 from canpico.board import PROFILES, QUIET_MS, BoardError, find_port
 from canpico.simulator import WARNING
 from canpico.stopping import Stop, on_signals
 
 
 def show(event):
-    if isinstance(event, simulator.Progress):
+    if isinstance(event, simulator.Injected):
+        print(f"\n{event.elapsed:5.0f} s: {event.fault.describe(when=False)}", flush=True)
+    elif isinstance(event, simulator.Progress):
         print(f"\r{event.elapsed:5.0f} s · sent {event.sent} · skipped {event.skipped} · answered {event.answered} "
               f"· unanswered {event.unanswered} · dropped {event.dropped}   ", end="", flush=True)
 
@@ -59,6 +68,8 @@ def main(argv=None):
                     help="leave this share of read requests unanswered (default 0)")
     ap.add_argument("--broadcast-id", type=hex_id, metavar="HEX",
                     help="send the broadcast on this ID instead (29-bit above 7FF), not the car's")
+    ap.add_argument("--fault", action="append", default=[], metavar="FAULT",
+                    help='a fault, e.g. "silent at 5 s for 3 s" or "late 300 ms for 10 s" (repeatable): ' + faults.USE)
     ap.add_argument("--seconds", type=float, help="stop after this long (default: until Ctrl-C)")
     a = ap.parse_args(argv)
     if not a.bench:
@@ -70,6 +81,18 @@ def main(argv=None):
         sys.exit("--unanswered must be 0 to 100")
     profile = ecu.PROFILES[a.car]
     bid = (a.broadcast_id, a.broadcast_id > 0x7FF) if a.broadcast_id is not None else None
+    chosen = []
+    for text in a.fault:
+        try:
+            chosen.append(faults.parse(text, a.bitrate, bid or (profile.id, profile.ext)))
+        except faults.Invalid as e:
+            sys.exit(f"--fault {text!r}: {e}")
+    both = faults.overlapping(chosen)
+    if both:
+        sys.exit(f"Faults come one at a time: {both[0].describe()} overlaps {both[1].describe()}")
+    for f in chosen:
+        if a.seconds is not None and f.at + f.seconds > a.seconds:
+            sys.exit(f"{f.describe()} ends after the simulation ({a.seconds:g} s)")
     drive = simulator.Drive()
 
     def update(t):
@@ -86,13 +109,15 @@ def main(argv=None):
         try:
             r = simulator.simulate(a.port or find_port(), update, profile=profile, bitrate=a.bitrate,
                                    delay_ms=a.delay_ms, unanswered=a.unanswered, seconds=a.seconds,
-                                   stop=stop_request, on_event=show, broadcast_id=bid)
+                                   stop=stop_request, on_event=show, broadcast_id=bid, faults=chosen)
         except BoardError as e:
             sys.exit(str(e))
     s = r.state
     print(f"\n\n{r.elapsed:.1f} s: broadcast frames sent {s.get('sent', '?')}, skipped {s.get('skipped', '?')}; "
           f"read requests answered {s.get('answered', '?')}, unanswered {s.get('unanswered', '?')}, "
           f"dropped {s.get('dropped', '?')}")
+    if chosen or s.get("faults"):
+        print(f"  faults {s.get('faults', '?')} of {len(chosen)}; frames held back by them {s.get('held', '?')}")
     if s.get("gap_max_us"):
         print(f"  within requests, frames came at most {s['gap_max_us']} µs apart (mean {s['gap_mean_us']} µs)")
     if s.get("status"):

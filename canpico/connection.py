@@ -1,4 +1,4 @@
-"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-15, CAP-16, CAP-17, CAP-19): listening, replay,
+"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-15 to CAP-19): listening, replay,
 simulator, flood and scenario sessions run one after another in a worker thread, never the UI's; arming
 and the car guard before anything transmits; Stop; and always offline at the end.
 
@@ -10,7 +10,8 @@ the listener's methods are called through it:
   people);
 - event(event): the session's events (canpico.recorder's Started, Progress, RecordingStarted,
   RecordingStopped, RecordingFailed; for a replay, ReplayStarted, canpico.replayer's Progress,
-  and ReplayEnded; for the simulator, SimStarted, canpico.simulator's Progress, and SimEnded;
+  and ReplayEnded; for the simulator, SimStarted, canpico.simulator's Progress and Injected (a
+  fault, CAP-18), and SimEnded;
   for a flood, FloodStarted, canpico.flood's Started, Progress and StepEnded, and FloodEnded;
   for a scenario, ScenarioStarted, canpico.scenario's events, and ScenarioEnded);
 - armed(armed): bench mode armed or disarmed.
@@ -324,6 +325,16 @@ class Connection:
         if self.beaconing:
             self.beaconing = False
         self._switch(("scenario", job))
+
+    def inject_fault(self, fault):
+        """Start a fault (a canpico.faults.Fault, CAP-18) in the simulator running, now, ending any
+        under way. Refused unless simulating; faults.Invalid unless it can be made on this
+        simulation (its bitrate and broadcast ID)."""
+        job = self._job
+        if not isinstance(job, SimJob) or job.sim is None:
+            raise Refused("Not simulating")
+        fault.check(self.bitrate, job.broadcast_id or (job.profile.id, job.profile.ext))
+        job.sim.inject(fault)
 
     def sim_settings(self, delay_ms, unanswered):
         """Change the simulator's answer delay and unanswered share while it runs."""

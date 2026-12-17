@@ -28,14 +28,15 @@ only the options, the printing and the exit status. The app's,
 | `canpico/safety.py` | Arming per connection, and the car guard |
 | `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, replays, Stop |
 | `canpico/create.py` | Made-up frames: frames by ID and bytes, a car's broadcast rows with values held or ramped, written as a recording |
-| `canpico/simulator.py` | The simulated ECU: its program for the board, the variables the node polls, a made-up drive, and `simulate()` |
+| `canpico/simulator.py` | The simulated ECU: its program for the board, the variables the node polls, a made-up drive, faults while it runs, and `simulate()` |
+| `canpico/faults.py` | Faults (CAP-18): what each does and tests, as people write them, their checks, and their lines to the board |
 | `canpico/flood.py` | The flood: its program for the board, the plan (IDs, data, pace) and its checks, the rate reached from the board's transmit times, and `flood()` |
 | `canpico/scenario.py` | Test scenarios: the format, the runner (each step through the recorder, the replayer, the simulator or the flood), the checks and the reports |
 
 - **Sessions report through events.** `record()`, `replay()`, `simulate()`, `flood()` and a
   scenario's `run()` give them to a callback, in the session's own thread: the recorder's `Started`
   and `Progress`, the replayer's, the simulator's and the flood's `Progress`, once a second (the
-  flood's `Started` and a ramp's `StepEnded` too), and a scenario's
+  flood's `Started` and a ramp's `StepEnded` too, and the simulator's `Injected` for a fault), and a scenario's
   `RunStarted`, `Guarding`, `StepStarted`, `StepProgress`, `StepEnded` and `RunEnded`. They return a result with the counts and why they stopped. The
   core never prints, exits or needs GTK.
 - **Board I/O runs in the thread that calls the session.** The app runs them in a worker
@@ -92,7 +93,8 @@ only the options, the printing and the exit status. The app's,
 - **Simulate** runs the simulated ECU (below) until *Stop simulating*: the car, a made-up drive
   or held values, and the broadcast's ID are set before it starts; the answers' delay and the
   share left unanswered can change while it runs. It shows the counts and the values it is
-  sending.
+  sending. A fault (CAP-18), with its value and length, is injected while it runs
+  (`connection.inject_fault`), checked against the simulation's bitrate and broadcast ID.
 - **Flood** runs a flood (below) until its time is up, *Stop flood* or a ramp's end: the IDs,
   the data and the pace are set before it starts; the rate or the load can change while it
   runs. It shows the rate set and reached, sent, skipped, TEC and REC, and a ramp's steps.
@@ -240,9 +242,10 @@ calls it.
 | `M <hex>` | Laptop to CANPico | Memory: triples of page, address and byte, up to 20 a line |
 | `C <delay ms> <unanswered %>` | Laptop to CANPico | The answers' delay and the share left unanswered |
 | `T <id hex> <1 or 0> <hex>` | Laptop to CANPico | One frame now, 29-bit or 11-bit (the node's broadcast diagnostics, #78) |
+| `F <fault> <ms> [<value>…]` | Laptop to CANPico | A fault for that long (CAP-18, #32), ending any under way: `silent`, `noack`, `zeros`, `ones`, `order`, `missing`; `bitrate <profile>`; `unknown <id hex> <1 or 0> <hex>`; `short <length>`, `late <ms>`, `cut <bytes>` |
 | `K` | Laptop to CANPico | Keep-alive |
 | `END` | Laptop to CANPico | Stop |
-| `S <sent> <skipped> <answered> <unanswered> <dropped> <gap max µs> <gap mean µs> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. The gaps are between a request's frames, as the board received them |
+| `S <sent> <skipped> <answered> <unanswered> <dropped> <gap max µs> <gap mean µs> <held> <faults> <fault or -> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. The gaps are between a request's frames, as the board received them; held, the frames faults kept back; faults, how many were made; then the fault under way |
 | `OFFLINE end`, `OFFLINE quiet` or `OFFLINE ecu` | CANPico to laptop | As the replayer's |
 
 - **The board keeps the broadcast's timing** (ADR 0003, decision 4): rows 1 to 4, one every
@@ -278,6 +281,32 @@ calls it.
   acknowledged on the command line, 2 s in the app.
 - **Offline at the end** as the other programs: `END`, Ctrl-C, or 2 s with nothing from the
   laptop.
+
+### Faults (`canpico/faults.py`; CAP-18, #32)
+
+Only what the CAN controller can make (ADR 0003, decision 7), injected into the simulator; error
+frames are left for a later research issue.
+
+- **The board times them:** an `F` line starts a fault and the board ends it itself, at its own
+  clock, even in the middle of a cycle, so a fault's length doesn't depend on USB. One at a
+  time: a new `F` line ends the one under way first.
+- **The controller's modes:** `silent` makes the controller again in ACK_ONLY mode (nothing
+  sent, still acknowledging), `noack` in LISTEN_ONLY (nothing sent or acknowledged), `bitrate`
+  in NORMAL at another bitrate; at the end it's made again in NORMAL at the run's own. Each change
+  took the board about 0.7 ms (bench, 2026-12-17), inside one row's slot. In ACK_ONLY or
+  LISTEN_ONLY, rows, answers (also those already waiting their delay) and one-off frames are
+  held back and counted, never sent.
+- **The rows:** `order` sends row 4 in row 1's slot and so on; `short`, `zeros` and `ones` build
+  each row's frame from its bytes as it goes out (the board keeps every row's bytes); `unknown`
+  sends a frame, built once, in each of the gap's four 10 ms slots.
+- **The answers:** `late` replaces the delay, `missing` holds every answer back, and `cut` drops
+  the last bytes of each (never the `0x81`), so its ISO-TP length says fewer.
+- **The car guard:** still on in ACK_ONLY and LISTEN_ONLY, which receive; blind at a wrong
+  bitrate. The laptop's stop for nothing acknowledged waits until 1 s after a fault, since
+  nothing acknowledges the rows at a wrong bitrate.
+- **Checks on the laptop** (`Fault.check`): the value's range, never one of the ECU's IDs or the
+  broadcast's own for `unknown`, never the run's own bitrate; `./simulate` and scenarios also
+  refuse faults that overlap or outlast the simulation.
 
 ## The flood (`canpico/flood.py`, under `./flood`; bench only)
 
@@ -325,8 +354,8 @@ Frames made on the CANPico itself (CAP-17, #30, ADR 0003 decision 4), so USB isn
 The format, the steps, the checks and the reports are in [scenarios.md](scenarios.md).
 
 - **No program of its own:** each step uploads the recorder (`listen`, `acknowledge`), the
-  replayer (`send`, from `create.build`), the simulator (`simulate`) or the flood (`flood`; a
-  load is made a rate at the run's bitrate), and the board goes
+  replayer (`send`, from `create.build`), the simulator (`simulate`, with its faults) or the flood
+  (`flood`; a load is made a rate at the run's bitrate), and the board goes
   offline at the end of every step. `wait` leaves it offline.
 - **The car guard, again before each step that transmits:** 2 s with the recorder, listen-only;
   any of the ECU's traffic stops the run there (`ECU_SEEN`). During the step, the board's own

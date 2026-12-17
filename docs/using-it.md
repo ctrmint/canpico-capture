@@ -161,6 +161,45 @@ answers read requests, so a dash or a CAN node can be tested on the bench, polli
 - **At the end:** the frames sent and skipped, requests answered, unanswered and dropped, and the
   longest gap between a request's frames.
 
+### Faults (bench only)
+
+`--fault` injects a fault into the simulated ECU: only what the CAN controller can make (ADR 0003),
+each for a set time, one at a time. The board ends each fault itself, so its length doesn't
+depend on USB. Repeat `--fault` for more.
+
+```bash
+./simulate --bench --fault "silent at 5 s for 3 s"
+./simulate --bench --fault "bitrate 250k at 10 s for 2 s" --fault "late 300 ms at 20 s for 10 s"
+```
+
+A fault is written `<kind> [<value>] [at <time>] for <time>`:
+
+| Fault | Value | What the CANPico does | What it tests on the device |
+|---|---|---|---|
+| `silent` | | No rows and no answers, still acknowledging | Staleness: values marked stale, then fresh again |
+| `noack` | | Nothing sent and nothing acknowledged | A device that transmits with nothing acknowledging: its retries and error counters |
+| `bitrate` | `125k`, `250k`, `500k` or `1M` | The rows at another bitrate | Bitrate finding and error handling |
+| `unknown` | an ID | A frame on that ID in each of the gap's four slots (50 a second) | Unknown IDs ignored, the lock kept |
+| `short` | 0 to 7 bytes | The rows with fewer bytes | The decoder's length check |
+| `zeros`, `ones` | | Every byte after the row number `0x00`, or `0xFF` | The lowest and highest values |
+| `order` | | Rows 4, 3, 2, 1 | Rows read by their number, not their place |
+| `late` | 1 to 2000 ms | Answers after that delay | The poll's timeout |
+| `missing` | | No answers | The poll's retries and timeout |
+| `cut` | 1 to 7 bytes | Answers with their last bytes cut | The poll's length check |
+
+- **The controller:** `silent` puts it in ACK_ONLY mode, `noack` in LISTEN_ONLY, and `bitrate`
+  makes it again at the other bitrate; afterwards it's made again as it was. Each change takes
+  the board about 0.7 ms.
+- **Counted:** the frames a fault held back (rows, answers and one-off frames), and the faults
+  made.
+- **Never on the ECU's IDs:** `unknown` refuses them and the broadcast's own ID, and the unknown
+  frames' byte 0 is `0x21`, not a row number.
+- **At the wrong bitrate the car guard is blind:** the board can't read another ECU's frames
+  then. Nothing acknowledges the rows either, by design, so the stop for nothing acknowledged
+  waits until 1 s after the fault.
+- **On the bench (2026-12-17):** after 2 s at 250 kbit/s, a caterham-can-node in LISTEN ACK took
+  about 1.5 s more to find the bitrate again, and acknowledged nothing until it had.
+
 ## A flood (bench only)
 
 `./flood` makes the CANPico load the bus: it makes frames itself, on the board, and keeps its
@@ -254,6 +293,8 @@ make venv                                          # sees the system's GTK
 - **Simulate (bench only):** a simulated ECU, as `./simulate`: the car, a made-up drive or held
   values, and the broadcast's ID, then *Simulate*. The answers' delay and the share left
   unanswered can change while it runs. It shows its counts and the values it is sending.
+  *Faults*: the fault, its value and how long, then *Inject* while it runs; the fault's subtitle
+  says what it tests, and the counts show the fault under way and the frames held back.
 - **Flood (bench only):** a flood, as `./flood`: the IDs, the data and the pace, then *Flood*.
   The rate set and reached, the bus load, sent, skipped, TEC and REC, once a second; a ramp's
   steps at its end. The rate and the load can change while it runs.

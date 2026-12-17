@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Faults in the simulated ECU (#32, CAP-18):** only what the CAN controller can make, each
+  for a set time and naming what it tests on the device.
+  - **Silence** (still acknowledging), **nothing acknowledged**, **the wrong bitrate**, **unknown
+    IDs** in the broadcast's gap, rows **short**, all `0x00` or all `0xFF`, rows **out of order**,
+    and answers **late**, **missing** or **cut short**.
+  - **`./simulate --fault "silent at 5 s for 3 s"`** (repeatable), a *Faults* group on the
+    Simulate page (*Inject* while it runs), and `fault` lines under a scenario's simulate step.
+  - **The board ends each fault itself,** so its length doesn't depend on USB; changing the
+    controller's mode or bitrate takes it about 0.7 ms.
+  - **Counted:** the frames a fault held back, and the faults made.
+  - **A starter scenario,** `node-faults.scenario`, for a node's staleness and decoder (on the
+    420R's own broadcast ID: its display shows the made-up values).
 - **The flood (#30, CAP-17):** frames made on the CANPico itself, so USB isn't the limit.
   - **`./flood --bench`** and a **Flood** page in the app (Alt+7; Scenarios moves to Alt+8): one
     ID, a range in turn or random IDs; leading bytes, then zeros, a counter or random bytes; at a

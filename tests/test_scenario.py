@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import canpico_scenario  # noqa: E402
-from canpico import board, ecu, scenario  # noqa: E402
+from canpico import board, ecu, faults, scenario  # noqa: E402
 from canpico.stopping import Stop  # noqa: E402
 from conftest import FakeBoard  # noqa: E402
 from test_capture import FakeCANPico, frame_record  # noqa: E402
@@ -120,6 +120,17 @@ def test_listening_only_doesnt_transmit():
     ("simulate 420R for 1 s broadcast\n", "Line 2: broadcast <ID> or broadcast off"),
     ("simulate 420R for 1 s fast\n", "Line 2: not understood: fast"),
     ("simulate 420R for 1 s\n  expect heard = 0\n", "Line 3: a simulate step counts sent"),
+    ("listen 1 s\n  fault silent for 1 s\n", "Line 3: fault lines belong under a simulate step"),
+    ("simulate 420R for 5 s\n  fault quiet for 1 s\n", "Line 3: No fault quiet"),
+    ("simulate 420R for 5 s\n  fault silent\n", "Line 3: How long?"),
+    ("simulate 420R for 5 s\n  fault silent at 4 s for 2 s\n", "Line 3: Silent for 2 s at 4 s ends after the step"),
+    ("simulate 420R for 5 s\n  fault silent at 1 s for 2 s\n  fault order at 2 s for 1 s\n",
+     "Line 4: faults come one at a time"),
+    ("simulate 420R for 5 s\n  fault unknown 0CBB0001 for 1 s\n", "Line 3: 0CBB0001 is one of the ECU's IDs"),
+    ("simulate 420R for 5 s broadcast 18FF0002\n  fault unknown 18FF0002 for 1 s\n",
+     "Line 3: 18FF0002 is the broadcast's own ID"),
+    ("simulate 420R for 5 s\n  fault late for 1 s\n", "Line 3: Late answers needs a value"),
+    ("simulate 420R for 5 s\n  bark\n", "or fault under simulate"),
     ("flood 1 s at max\n  ids 123\n", "Line 2: flood for <time> at"),
     ("flood for 1 s at\n  ids 123\n", "Line 2: flood for <time> at"),
     ("flood for 1 s at fast\n  ids 123\n", "Line 2: flood for <time> at"),
@@ -215,7 +226,7 @@ STARTER = sorted((ROOT / "scenarios").glob("*.scenario"))
 
 def test_the_starter_set_is_there():
     assert [p.name for p in STARTER] == ["acknowledged.scenario", "busy-bus.scenario", "flood.scenario",
-                                         "node-polling.scenario", "quiet-bus.scenario"]
+                                         "node-faults.scenario", "node-polling.scenario", "quiet-bus.scenario"]
     assert scenario.starter_folder() == str(ROOT / "scenarios")
 
 
@@ -223,7 +234,8 @@ def test_the_starter_set_is_there():
 def test_the_starter_set_is_made_up_and_safe_on_the_bench(path):
     """Every starter scenario reads, says what it needs and checks something; its frames are on
     bench IDs, never the ECU's, with byte 0 outside the broadcast's row numbers, so a CAN node
-    can't take them for an ECU's broadcast. Only node-polling simulates the ECU, on its own IDs."""
+    can't take them for an ECU's broadcast. Only node-polling and node-faults simulate the ECU, on
+    its own IDs, and say a display shows it; node-faults's unknown ID isn't one of the ECU's."""
     s = scenario.load(str(path))
     assert s.title and s.about and s.needs
     assert all(st.checks for st in s.steps if st.kind != "wait")
@@ -237,7 +249,10 @@ def test_the_starter_set_is_made_up_and_safe_on_the_bench(path):
             assert not (p.lo <= ecu.BROADCAST_ID <= p.last or p.lo <= 0x32E <= p.last)
             assert p.lead[:1] and p.lead[0] not in (*range(1, 9), 0xFF)
         if st.kind == "simulate":
-            assert path.name == "node-polling.scenario" and "POLL" in s.needs and "display" in s.needs
+            assert path.name in ("node-faults.scenario", "node-polling.scenario") and "display" in s.needs
+            assert path.name != "node-polling.scenario" or "POLL" in s.needs
+            for f in st.faults:
+                assert f.value is None or f.kind != "unknown" or f.value not in faults.ECU_IDS
 
 
 # Running, against the fake CANPico.
@@ -333,6 +348,36 @@ def test_a_simulate_step(fake, quick):
     code = FakeSim.last.written
     assert b"BID = 0x18FF0002" in code and b"BEXT = True" in code
     assert o.counts["sent"] >= 1 and o.counts["gap"] == 0
+
+
+def test_fault_lines_are_read():
+    s = sc("simulate 420R for 10 s\n  fault silent at 2 s for 3 s  # staleness\n"
+           "  fault late 300 ms at 6 s for 2 s\n  expect held > 0\n  expect faults = 2\n")
+    st = s.steps[0]
+    assert st.faults == [faults.Fault("silent", 3.0, 2.0), faults.Fault("late", 2.0, 6.0, 300)]
+    assert st.fault_lines == [3, 4] and [c.name for c in st.checks] == ["held", "faults"]
+    assert st.describe() == ("Simulate the 420R for 10 s; Silent for 3 s at 2 s; Late answers, 300 ms, for 2 s at 6 s")
+    assert sc("simulate 420R for 5 s broadcast off\n  fault unknown 0CBB0002 for 1 s\n").steps[0].faults
+
+
+def test_faults_in_a_simulate_step(fake, quick):
+    s = sc("simulate 420R for 1.2 s broadcast 18FF0002\n  fault silent at 0.2 s for 0.3 s\n"
+           "  fault bitrate 250k at 0.6 s for 0.3 s\n  expect faults = 2\n  expect skipped = 0\n")
+    r, events = run(s)
+    o = r.outcomes[0]
+    assert r.result == "passed", (o.why, o.checks)
+    assert [ln for _, ln in FakeSim.last.faults] == ["F silent 300", "F bitrate 300 BITRATE_250K_75"]
+    assert o.counts["faults"] == 2 and "held" in o.counts
+    md = r.to_markdown()
+    assert "Silent for 300 ms at 200 ms" in md and "faults made" in md
+
+
+def test_a_fault_at_the_runs_own_bitrate_runs_nothing(fake, quick):
+    s = sc("listen 0.2 s\n  expect heard = 0\nsimulate 420R for 2 s broadcast 18FF0002\n"
+           "  fault bitrate 250k for 1 s\n  expect faults = 1\n")
+    r, _ = run(s, bitrate=250000)
+    assert r.result == "failed" and r.why == "Line 5: 250 kbit/s is the simulation's own bitrate."
+    assert r.outcomes == [None, None] and FakeSim.last is None
 
 
 def test_a_simulator_with_no_broadcast_sends_only_the_memory(fake, quick):

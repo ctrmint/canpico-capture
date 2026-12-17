@@ -42,25 +42,32 @@ class Board:
         self.guard, self.recv_calls = guard, 0
         self.modes, self.sent, self.events, self.out = [], [], 0, ""
         self.sent_at = []                     # board.now when each frame in sent was queued
+        self.sent_profile = []                # and the controller's bitrate then
+        self.now_modes = []                   # (board.now, profile, mode) at each CAN()
         board = self
 
         class CAN:
             BITRATE_500K_75, NORMAL, OFFLINE = "500K_75", "NORMAL", "OFFLINE"
+            BITRATE_125K_75, BITRATE_250K_75, BITRATE_1M_75 = "125K_75", "250K_75", "1M_75"
+            ACK_ONLY, LISTEN_ONLY = "ACK_ONLY", "LISTEN_ONLY"
 
             def __init__(self, profile=None, mode=None):
                 board.modes.append((profile, mode))
+                board.now_modes.append((board.now, profile, mode))
 
             def get_send_space(self, fifo=False):
                 return board.room if fifo else 0          # the replayer must use the FIFO queue
 
             def send_frames(self, frames, fifo=False):
                 assert fifo, "frames must keep their order: the FIFO queue"
+                assert board.modes[-1][1] == "NORMAL", "a frame sent in " + str(board.modes[-1][1])
                 if board.fail_send:
                     raise RuntimeError("SPI error")
                 if len(frames) > board.room:
                     raise ValueError("insufficient room in the queues")
                 board.sent += frames
                 board.sent_at += [board.now] * len(frames)
+                board.sent_profile += [board.modes[-1][0]] * len(frames)
                 if board.ack:
                     board.events += len(frames)
 
