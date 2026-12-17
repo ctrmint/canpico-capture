@@ -145,11 +145,46 @@ python3 <caterham-420r-ecu skill>/scripts/mbetool.py easimap-trace --ec2 <defini
 - **Wireshark:** opens the pcap directly.
 - **The `.log`:** works with `can-utils` (`canplayer`) and with `mbetool`.
 
+## The desktop app
+
+```bash
+sudo dnf install gtk4 libadwaita python3-gobject   # Fedora, once
+make venv                                          # sees the system's GTK
+./canpico-app
+```
+
+- **Connect:** choose the board and the bitrate, then Connect. Every connection starts
+  listen-only. *Mode* switches to acknowledging; the header always says which it is, with the
+  controller's TEC and REC.
+- **Watch:** what's on the bus. Bold bytes changed since the ID's last frame. The Broadcast card
+  decodes the 420R's or the 620R's rows (the 620R's are inferred). The ECU's ID string is never
+  shown. *Pause* freezes the trace; the search keeps only lines with that ID or those bytes.
+- **Record:** recordings go in Documents/CANPico unless another folder is chosen, never in the
+  repository. *Start on* waits for an ID or for a value crossing a level, and keeps the seconds
+  before it. Ctrl+M adds a marker with the note.
+- **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection use the
+  bench beacon. Before transmitting, the app listens for 2 s and refuses if the ECU's traffic is
+  there; it stops if the ECU appears. That check can't see a sleeping ECU: **never arm it on a
+  car.**
+- **Stop** (Ctrl+.) takes the CANPico offline. Closing the window waits for it.
+
+| Shortcut | Does |
+|---|---|
+| Ctrl+. | Stop |
+| Ctrl+Return | Connect or disconnect |
+| Ctrl+R | Record or stop recording |
+| Ctrl+M | Add a marker |
+| Ctrl+P | Pause the trace |
+| Alt+1, Alt+2, Alt+3 | Connect, Watch, Record |
+| Ctrl+Q | Quit |
+
 ## Troubleshooting
 
 | You see | Likely cause |
 |---|---|
 | "No CANPico found" | Not plugged in, or more than one board connected: give `--port` |
+| "Permission denied", or the app's *Access* says to use the dialout group | The user may not open serial ports: `sudo usermod -aG dialout $USER`, then log out and in again |
+| "Could not exclusively lock port" | Another program has the CANPico open: stop it first |
 | "The CANPico didn't start the recorder" | The board is busy or stuck. Unplug and replug its USB, then try again |
 | 0 frames | No traffic reaches it: check the wiring (above all, a male plug wired as a mirror image: see "Wiring an OBD-II plug") and the ignition. Remember that in listen-only mode something else must acknowledge |
 | One ID repeated thousands of times a second | Nothing acknowledges the sender, so it keeps resending. Add something that acknowledges, or use `--mode ack` |

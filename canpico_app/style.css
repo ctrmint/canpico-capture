@@ -1,0 +1,43 @@
+/* The board's state: the word carries it, the colour backs it up. */
+.badge {
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-weight: bold;
+}
+.badge.offline, .badge.starting, .badge.stopping {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.badge.listen {
+  background: color-mix(in srgb, var(--accent-bg-color) 22%, transparent);
+}
+.badge.ack {
+  background: var(--warning-bg-color);
+  color: var(--warning-fg-color);
+}
+.badge.transmitting {
+  background: var(--error-bg-color);
+  color: var(--error-fg-color);
+}
+.counters {
+  font-feature-settings: "tnum";
+  opacity: 0.8;
+}
+
+.stat-value {
+  font-size: 1.35em;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+}
+.stat-caption {
+  font-size: 0.85em;
+  opacity: 0.7;
+}
+
+.watch-card {
+  padding: 10px 12px;
+}
+
+.statusline {
+  padding: 4px 12px;
+  min-height: 22px;
+}

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **The desktop app's first pages (#22, CAP-11, CAP-12, CAP-13, CAP-21, CAP-22):**
+  `./canpico-app`, on GTK 4 and libadwaita.
+  - **The header** always shows the board's state (*Offline*, *Listen only*, *Acknowledging*,
+    *Transmitting*), with TEC, REC and the error state; Stop on Ctrl+.
+  - **Connect:** the boards, their firmware, the bitrate and the mode, what to do when the port's
+    access is refused, and the wiring card.
+  - **Watch:** a table per ID, the 420R's or 620R's decoded values, the broadcast's timing, the
+    polls (the ECU's ID string masked), error events with their likely cause, a graph, and the
+    trace.
+  - **Record:** split by size or time, a trigger with the seconds before it, markers, and the
+    count per ID afterwards; never into the repository.
+  - **Bench mode** is armed per connection after a confirmation; the bench beacon needs it, and
+    the car guard: 2 s of listening without the ECU's traffic, and a stop if it appears.
+  - **Always offline** after Stop, closing, a signal, a lost port or a fault.
+  - `make venv` now makes the venv with the system's packages, for GTK: remake an existing one
+    (`rm -rf .venv && make venv`).
+- **The port is locked while in use:** a second program, `./capture` included, can't open a
+  CANPico that's already recording or replaying. A board-access error now says how to get
+  access (the dialout group).
 - **One core under `./capture` and `./replay` (#20, CAP-11):** the `canpico` package, which
   the desktop app will use too. The command line behaves as before, except on four error paths:
   - `./capture` reports an output file it can't write, after stopping the CANPico, instead of

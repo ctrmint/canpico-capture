@@ -1,0 +1,563 @@
+"""The core under the app's first pages (#22): the ECU's IDs and decoding, the bus monitor, the
+app's recording, arming and the car guard, the listening session and the connection.
+
+The frames are made up. The fake CANPico is test_capture.py's.
+"""
+import struct
+import sys
+import time
+from pathlib import Path
+from time import sleep as real_sleep  # the fake's fixture makes time.sleep a no-op
+
+import pytest
+import serial
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+sys.path.insert(0, str(Path(__file__).parent))
+from canpico import board, connection, ecu, monitor, recorder, recording, safety  # noqa: E402
+from canpico.files import CAN_EFF_FLAG, read_pcap  # noqa: E402
+from test_capture import (ACK_ERROR, CRC_ERROR, FRAMES, FakeCANPico, error_record,  # noqa: E402
+                          frame_record, frames_in)
+
+
+def quiet_records(n=50, cid=0x123, ext=False):
+    """A bench bus with none of the ECU's traffic: one made-up ID every 10 ms."""
+    return [frame_record(i * 10_000, cid, ext, False, bytes([i & 0xFF, 1, 2, 3])) for i in range(n)]
+
+
+def wait_for(cond, timeout=5.0):
+    end = time.time() + timeout
+    while not cond():
+        if time.time() > end:
+            raise AssertionError("timed out")
+        real_sleep(0.01)
+
+
+# The ECU.
+
+def test_the_420r_row_1_decodes_as_the_node_does():
+    """docs/ecu-data.md in caterham-can-node: the measured 420R's row 1, made-up values."""
+    got = {v.name: x for v, x in ecu.PROFILE_420R.decode(bytes([1, 184, 0xC4, 0x09, 30, 16, 176, 80]))}
+    assert got["Coolant temperature"] == pytest.approx(-30 + 0.625 * 184 + 0.3125)
+    assert got["Engine speed"] == 2500
+    assert got["Throttle sensor"] == pytest.approx(30 * 0.01953)
+    assert got["Throttle site"] == pytest.approx(16 * 16 / 255)
+    assert got["Supply voltage"] == pytest.approx(176 * 0.0781)
+    assert got["Air temperature"] == pytest.approx(-30 + 0.625 * 80 + 0.3125)
+    assert ecu.PROFILE_420R.decode(bytes([0xFF] * 8)) == []           # an unused row
+    assert ecu.PROFILE_420R.decode(bytes([1, 2])) == []                # too short
+
+
+def test_rows_encode_to_the_nearest_step_and_back():
+    for p in ecu.PROFILES.values():
+        for row in p.rows:
+            values = {v.name: v.decode(bytes([row] + [77] * 7)) for v in p.values if v.row == row}
+            data = p.row(row, values)
+            assert data[0] == row
+            for v, x in p.decode(data):
+                assert x == pytest.approx(values[v.name])
+
+
+def test_the_620r_is_labelled_inferred_and_found_in_either_format():
+    assert ecu.PROFILE_620R.inferred and not ecu.PROFILE_420R.inferred
+    assert ecu.profile_for(0x32E, False) is ecu.PROFILE_620R
+    assert ecu.profile_for(0x32E, True) is ecu.PROFILE_620R
+    assert ecu.profile_for(ecu.BROADCAST_ID, True) is ecu.PROFILE_420R
+    assert ecu.profile_for(ecu.BROADCAST_ID, False) is None
+    assert {v.evidence for v in ecu.PROFILE_620R.values} == {ecu.CONFIGURED}
+
+
+def test_the_ecu_traffic_the_car_guard_looks_for():
+    assert ecu.is_ecu_traffic(0x0CBB0001, True) and ecu.is_ecu_traffic(0x0CBE0111, True)
+    assert ecu.is_ecu_traffic(0x32E, False) and ecu.is_ecu_traffic(0x32E, True)
+    assert not ecu.is_ecu_traffic(0x0CBE1101, True)          # requests are Easimap's or the node's
+    assert not ecu.is_ecu_traffic(0x0CBB0001, False) and not ecu.is_ecu_traffic(0x123, False)
+
+
+def test_iso_tp_reassembles_the_nodes_f8_request():
+    t = ecu.IsoTp()
+    assert t.feed(bytes.fromhex("1012010000000" "0F8")) is None
+    assert t.feed(bytes.fromhex("2136374445606164")) is None
+    p = t.feed(bytes.fromhex("227C7D9E9FA40000"))
+    assert ecu.read_request(p) == (0xF8, [0x36, 0x37, 0x44, 0x45, 0x60, 0x61, 0x64, 0x7C, 0x7D, 0x9E, 0x9F, 0xA4])
+    assert t.feed(bytes.fromhex("2300")) is None                    # a stray continuation
+    assert t.feed(bytes.fromhex("0781010203040506")) == bytes.fromhex("81010203040506")
+    t.feed(bytes.fromhex("100A010000000000"))
+    assert t.feed(bytes.fromhex("2301020304")) is None              # out of sequence: dropped
+    assert t.feed(bytes.fromhex("2101020304")) is None
+
+
+def test_polls_pair_with_replies_and_identify_replies_are_never_kept():
+    p = ecu.Polls()
+    p.frame(0.0, ecu.REQUEST_ID, True, bytes.fromhex("0701000000 00F8A4".replace(" ", "")))
+    p.frame(0.0003, ecu.REPLY_ID, True, bytes.fromhex("02815A"))
+    assert p.recent[-1]["page"] == 0xF8 and p.recent[-1]["addresses"] == [0xA4]
+    assert p.recent[-1]["reply"] == bytes([0x5A]) and p.recent[-1]["delay_ms"] == pytest.approx(0.3)
+    p.frame(1.0, ecu.REQUEST_ID, True, bytes.fromhex("0304000D"))
+    p.frame(1.001, ecu.REPLY_ID, True, bytes.fromhex("1014E4000023414243"))
+    p.frame(1.002, ecu.REPLY_ID, True, bytes.fromhex("2144454647484950"))
+    p.frame(1.003, ecu.REPLY_ID, True, bytes.fromhex("2251525354555657"))
+    assert p.count_identify == 1 and p.recent[-1]["reply"] == "masked"
+    assert "ABC" not in repr(p.recent) and "414243" not in repr(p.recent)
+    p.frame(2.0, ecu.REQUEST_ID, True, bytes.fromhex("0701000000 00F8A4".replace(" ", "")))
+    p.frame(3.0, ecu.REQUEST_ID, True, bytes.fromhex("0701000000 00F8A4".replace(" ", "")))
+    assert p.unanswered == 1 and p.recent[-1]["reply"] is None
+
+
+def test_the_masker_hides_every_frame_of_an_identify_reply():
+    m = ecu.Masker()
+    m.request(bytes.fromhex("0304000D"))
+    assert m.reply(bytes.fromhex("1014E4000023414243"))
+    assert m.reply(bytes.fromhex("2144454647484950")) and m.reply(bytes.fromhex("2251525354555657"))
+    assert not m.reply(bytes.fromhex("02815A"))                       # the next reply isn't
+    assert m.reply(bytes.fromhex("06E40000234142"))                    # unasked, but an identify reply
+
+
+# The monitor.
+
+def feed(mon, frames, t0=100.0):
+    for t, cid, ext, data in frames:
+        mon.frame(t0 + t, cid, ext, False, len(data), data)
+
+
+def test_the_monitor_counts_ids_rates_periods_and_changed_bytes():
+    mon = monitor.Monitor(500000, clock=lambda: 101.0)
+    feed(mon, [(i * 0.02, 0x123, False, bytes([1, i & 0xFF, 3])) for i in range(51)])
+    snap = mon.snapshot()
+    (row,) = snap["ids"]
+    assert row["count"] == 51 and row["rate"] == pytest.approx(50)
+    assert row["period_ms"] == pytest.approx(20) and row["jitter_ms"] == pytest.approx(0, abs=1e-6)
+    assert row["changed"] == 0b010 and row["data"] == bytes([1, 50, 3])
+    assert snap["fps"] == 50 and 0 < snap["load"] < 0.1 and snap["total"] == 51
+
+
+def test_the_monitor_decodes_the_broadcast_and_times_its_rows():
+    mon = monitor.Monitor(clock=lambda: 101.0)
+    t = 0.0
+    frames = []
+    for cycle in range(5):
+        for row in (1, 2, 3, 4):
+            frames.append((t, ecu.BROADCAST_ID, True, ecu.PROFILE_420R.row(row, {"Engine speed": 3000})))
+            t += 0.010
+        t += 0.040 if cycle != 2 else 0.060                     # 80 ms a cycle; one 20 ms late
+    feed(mon, frames)
+    snap = mon.snapshot()
+    assert snap["values"][("420R", "Engine speed")][0] == 3000
+    timing = snap["timing"]
+    assert set(timing["rows"]) == {1, 2, 3, 4} and timing["late"] == 4 and timing["gaps"] == 0
+    assert snap["ecu_frames"] == 20
+
+
+def test_the_monitor_masks_the_identify_reply_in_the_table_and_trace():
+    mon = monitor.Monitor(clock=lambda: 101.0)
+    feed(mon, [(0.0, ecu.REQUEST_ID, True, bytes.fromhex("0304000D")),
+               (0.001, ecu.REPLY_ID, True, bytes.fromhex("1014E4000023414243")),
+               (0.002, ecu.REPLY_ID, True, bytes.fromhex("2144454647484950"))])
+    snap = mon.snapshot()
+    reply = [r for r in snap["ids"] if r["id"] == ecu.REPLY_ID][0]
+    assert reply["masked"] and reply["data"] is None
+    assert [e[6] for e in snap["trace"]][1:] == [None, None]
+    assert "4142" not in repr(snap)
+
+
+def test_status_lines_errors_and_their_likely_cause():
+    s = monitor.parse_status("CAN(mode=CAN_MODE_NORMAL, recv_errors=True, TEC=128, REC=0, Error Passive)")
+    assert (s["mode"], s["tec"], s["rec"], s["state"]) == ("NORMAL", 128, 0, "Error Passive")
+    assert monitor.parse_status("CAN(mode=CAN_MODE_LISTEN_ONLY, TEC=0, REC=8)")["state"] == "Error active"
+    assert monitor.parse_status("CAN(mode=CAN_MODE_NORMAL, time=5, TEC=136, REC=0)")["state"] == "Error passive"
+    assert monitor.parse_status("CAN(mode=CAN_MODE_NORMAL, TEC=0, REC=128)")["state"] == "Error passive"
+    assert monitor.parse_status("CAN(mode=CAN_MODE_NORMAL, TEC=256, REC=0)")["state"] == "Bus off"
+    assert monitor.cause({}) is None
+    assert monitor.cause({"ack": 9, "bit1": 1}) == "Nothing acknowledging"
+    assert monitor.cause({"crc": 5, "form": 2}) == "Wiring, termination or bitrate"
+    assert monitor.cause({"bus-off": 1, "ack": 3}) == "Bus off"
+
+
+def test_the_monitor_hears_the_recorder(tmp_path, fake):
+    mon = monitor.Monitor()
+    recorder.Listening("fake", monitor=mon).run(seconds=0.5)
+    snap = mon.snapshot()
+    assert snap["total"] == len(FRAMES)
+    assert snap["errors"] == {"ack": 2, "crc": 1} and snap["error_total"] == 2
+    assert snap["status"]["rec"] == 8 and snap["status"]["mode"] == "LISTEN_ONLY"
+    assert snap["polls"]["requests"] == 0                      # the fake's requests aren't complete
+
+
+# The app's recording.
+
+def pcap(path):
+    return read_pcap(Path(path).read_bytes())
+
+
+def test_a_recording_splits_by_size(tmp_path):
+    r = recording.Recording(str(tmp_path / "s.pcap"), split_bytes=200)
+    r.open()
+    for i in range(20):
+        r.write(i * 0.01, 0x123, 8, bytes(8), "")
+    r.close()
+    files = r.stats()["files"]
+    assert len(files) > 2 and files[0].endswith("s-001.pcap")
+    assert sum(len(pcap(f)) for f in files) == 20
+    assert r.stats()["frames"] == 20 and r.stats()["ids"] == {(0x123, False): 20}
+
+
+def test_a_recording_splits_by_time_with_a_log(tmp_path):
+    r = recording.Recording(str(tmp_path / "s.pcap"), log=True, split_seconds=1.0)
+    r.open()
+    for i in range(30):
+        r.write(i * 0.1, 0x123, 1, b"\x01", f"({i * 0.1:.6f}) can0 123#01\n")
+    r.close()
+    files = r.stats()["files"]
+    assert [Path(f).name for f in files] == ["s-001.pcap", "s-002.pcap", "s-003.pcap"]
+    assert [len(pcap(f)) for f in files] == [10, 10, 10]
+    assert (tmp_path / "s-003.log").read_text().count("can0") == 10
+
+
+def test_a_trigger_on_an_id_keeps_the_seconds_before_it(tmp_path):
+    r = recording.Recording(str(tmp_path / "t.pcap"), trigger=recording.Trigger(cid=0x7DF), before=0.505)
+    r.open()
+    assert r.waiting and r.stats()["files"] == []
+    for i in range(100):
+        r.write(i * 0.01, 0x7DF if i == 80 else 0x123, 0, b"", "")
+    r.close()
+    times = [f.t for f in pcap(r.stats()["files"][0])]
+    assert r.stats()["triggered"] == pytest.approx(0.8) and not r.waiting
+    assert times[0] == pytest.approx(0.3) and len(times) == 70
+
+
+def test_a_trigger_on_a_value_crossing_a_level(tmp_path):
+    trig = recording.Trigger(value="Engine speed", level=3000)
+    r = recording.Recording(str(tmp_path / "v.pcap"), trigger=trig, before=0.0)
+    r.open()
+    for i, rpm in enumerate((2500, 2900, 3100, 2800, 3200)):
+        r.write(i * 0.08, ecu.BROADCAST_ID | CAN_EFF_FLAG, 8, ecu.PROFILE_420R.row(1, {"Engine speed": rpm}), "")
+    r.close()
+    assert r.stats()["triggered"] == pytest.approx(0.16) and r.stats()["frames"] == 3
+    falling = recording.Trigger(value="Engine speed", level=3000, rising=False)
+    data = [ecu.PROFILE_420R.row(1, {"Engine speed": rpm}) for rpm in (3100, 2900)]
+    assert not falling.check(ecu.BROADCAST_ID | CAN_EFF_FLAG, data[0])
+    assert falling.check(ecu.BROADCAST_ID | CAN_EFF_FLAG, data[1])
+    with pytest.raises(ValueError):
+        recording.Trigger(value="Boost", level=1)
+
+
+def test_markers_go_beside_the_recording_and_in_its_log(tmp_path):
+    r = recording.Recording(str(tmp_path / "m.pcap"), log=True)
+    r.open()
+    r.write(0.0, 0x123, 0, b"", "x\n")
+    r.marker(1.5, "throttle\nblip")
+    r.close()
+    assert "throttle blip" in (tmp_path / "m.markers.txt").read_text()
+    assert "# (1.500000) marker: throttle blip" in (tmp_path / "m.log").read_text()
+    assert r.stats()["markers"] == 1
+
+
+def test_the_session_records_while_it_runs_and_marks(tmp_path, fake):
+    events = []
+    s = recorder.Listening("fake", on_event=events.append)
+    rec = recording.Recording(str(tmp_path / "live.pcap"))
+    s.record_to(rec)
+    s.mark("start")
+    s.run(seconds=0.4)
+    assert len(frames_in(tmp_path / "live.pcap")) == len(FRAMES)
+    assert rec.closed and rec.stats()["markers"] == 1
+    kinds = [type(e).__name__ for e in events]
+    assert kinds[:2] == ["Started", "RecordingStarted"] and "RecordingStopped" in kinds
+    bad = recording.Recording(str(tmp_path / "x" / "y.pcap"))
+    bad.base = "/proc/no/such/folder/y"
+    events.clear()
+    s2 = recorder.Listening("fake", on_event=events.append)
+    s2.record_to(bad)
+    s2.run(seconds=0.2)
+    assert any(isinstance(e, recorder.RecordingFailed) for e in events)
+
+
+def test_a_halt_ends_the_session_offline(tmp_path, fake):
+    r = recorder.Listening("fake", halt=lambda: "Stopped: because.").run(seconds=2)
+    assert r.reason == "Stopped: because." and r.failed and r.offline
+
+
+# Arming and the car guard.
+
+def test_arming_is_for_one_connection_and_never_kept():
+    a = safety.Arming()
+    with pytest.raises(safety.Refused):
+        a.check(1)
+    a.arm(1)
+    a.check(1)
+    with pytest.raises(safety.Refused):
+        a.check(2)
+    a.disarm()
+    assert not a.armed(1)
+    with pytest.raises(safety.Refused):
+        a.arm(None)
+    assert not safety.Arming().armed(1)
+
+
+def test_the_car_guard_wants_2_s_of_listening_without_the_ecu():
+    now = [100.0]
+    mon = monitor.Monitor(clock=lambda: now[0])
+    guard = safety.CarGuard(mon, clock=lambda: now[0])
+    with pytest.raises(safety.Refused, match="Not listening"):
+        guard.check_start()
+    mon.listening(100.0)
+    now[0] = 101.0
+    with pytest.raises(safety.Refused, match="Listening first"):
+        guard.check_start()
+    now[0] = 102.0
+    guard.check_start()
+    mon.frame(101.5, ecu.REPLY_ID, True, False, 2, b"\x01\x81")
+    with pytest.raises(safety.Refused, match="ECU"):
+        guard.check_start()
+    now[0] = 103.6
+    guard.check_start()                                        # gone for 2 s
+
+
+def test_the_car_guard_stops_a_run_once_the_ecu_appears_or_nothing_acknowledges():
+    mon = monitor.Monitor()
+    halt = safety.CarGuard(mon).halt()
+    assert halt() is None
+    mon.frame(1.0, 0x32E, False, False, 8, bytes(8))
+    assert halt() == safety.ECU_SEEN
+    halt = safety.CarGuard(mon).halt()
+    for i in range(safety.NO_ACK):
+        assert halt() is None
+        mon.error(1.0, ["ack"])
+    assert halt() == safety.NOT_ACKED
+
+
+# The connection.
+
+class Recorded(connection.Listener):
+    def __init__(self):
+        self.states, self.events, self.arms = [], [], []
+
+    def state(self, state, reason):
+        self.states.append((state, reason))
+
+    def event(self, event):
+        self.events.append(event)
+
+    def armed(self, armed):
+        self.arms.append(armed)
+
+
+@pytest.fixture
+def conn(fake, monkeypatch):
+    monkeypatch.setattr(safety, "LISTEN", 0.2)
+    lis = Recorded()
+    c = connection.Connection("fake", listener=lis)
+    c.lis = lis
+    yield c
+    c.close(5)
+
+
+def code_of(port):
+    return port.written.split(b"\x01", 1)[1]
+
+
+def test_it_connects_listen_only_and_stops_offline(conn):
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    assert b"mode=CAN.LISTEN_ONLY" in code_of(FakeCANPico.last) and b"beacon = False" in code_of(FakeCANPico.last)
+    wait_for(lambda: conn.monitor.snapshot()["total"] == len(FRAMES))
+    conn.stop()
+    assert conn.wait(5) and conn.state == "offline"
+    assert conn.lis.states[-1] == ("offline", "Stopped.") and FakeCANPico.last.closed
+    assert b"\nEND\n" in FakeCANPico.last.written
+
+
+def test_acknowledging_restarts_the_session(conn):
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    first = FakeCANPico.last
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+    assert first.closed and b"\nEND\n" in first.written
+    assert b"mode=CAN.ACK_ONLY" in code_of(FakeCANPico.last) and b"beacon = False" in code_of(FakeCANPico.last)
+    conn.set_mode("listen")
+    wait_for(lambda: conn.state == "listen" and FakeCANPico.last is not None
+             and b"LISTEN_ONLY" in code_of(FakeCANPico.last))
+
+
+def test_the_beacon_needs_arming(conn):
+    FakeCANPico.records = quiet_records()
+    with pytest.raises(safety.Refused):
+        conn.arm()                                             # not connected
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    real_sleep(0.25)
+    with pytest.raises(safety.Refused, match="armed"):
+        conn.beacon(True)
+    assert b"beacon = True" not in FakeCANPico.last.written
+    conn.arm()
+    conn.beacon(True)
+    wait_for(lambda: conn.state == "transmitting")
+    assert b"mode=CAN.NORMAL" in code_of(FakeCANPico.last) and b"beacon = True" in code_of(FakeCANPico.last)
+    conn.beacon(False)
+    wait_for(lambda: conn.state == "listen")
+    assert b"beacon = False" in code_of(FakeCANPico.last) and conn.armed
+    conn.stop()
+    conn.wait(5)
+    assert not conn.armed and conn.lis.arms == [True, False]
+
+
+def test_arming_ends_with_the_connection(conn):
+    FakeCANPico.records = quiet_records()
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    conn.arm()
+    conn.stop()
+    conn.wait(5)
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    assert not conn.armed
+    real_sleep(0.25)
+    with pytest.raises(safety.Refused):
+        conn.beacon(True)
+
+
+def test_the_car_guard_refuses_the_beacon_on_an_ecus_bus(conn):
+    conn.connect()                                             # the made-up frames have the broadcast
+    wait_for(lambda: conn.state == "listen" and conn.monitor.snapshot()["ecu_frames"] > 0)
+    real_sleep(0.25)
+    conn.arm()
+    with pytest.raises(safety.Refused, match="ECU"):
+        conn.beacon(True)
+    assert b"beacon = True" not in FakeCANPico.last.written
+    assert conn.state == "listen"
+
+
+def test_the_car_guard_stops_the_beacon_and_goes_back_to_listen_only(conn):
+    FakeCANPico.records = quiet_records()
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    real_sleep(0.25)
+    conn.arm()
+    FakeCANPico.records = quiet_records(20) + [frame_record(300_000, ecu.BROADCAST_ID, True, False, bytes(8))]
+    conn.beacon(True)
+    wait_for(lambda: (safety.ECU_SEEN in [r for _, r in conn.lis.states]) and conn.state == "listen")
+    assert not conn.armed and not conn.beaconing and conn.mode == "listen"
+    assert b"beacon = False" in code_of(FakeCANPico.last) and b"LISTEN_ONLY" in code_of(FakeCANPico.last)
+
+
+def test_the_car_guard_goes_back_to_listen_only_even_from_acknowledging(conn):
+    FakeCANPico.records = quiet_records()
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+    real_sleep(0.25)
+    conn.arm()
+    FakeCANPico.records = quiet_records(20) + [frame_record(300_000, 0x32E, False, False, bytes(8))]
+    conn.beacon(True)
+    wait_for(lambda: (safety.ECU_SEEN in [r for _, r in conn.lis.states]) and conn.state == "listen")
+    assert conn.mode == "listen" and b"mode=CAN.LISTEN_ONLY" in code_of(FakeCANPico.last)
+
+
+def test_nothing_acknowledging_takes_it_offline(conn):
+    FakeCANPico.records = quiet_records()
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    real_sleep(0.25)
+    conn.arm()
+    FakeCANPico.records = [error_record(i * 100, ACK_ERROR) for i in range(safety.NO_ACK + 50)]
+    conn.beacon(True)
+    assert conn.wait(5)
+    assert conn.state == "offline" and conn.reason.startswith(safety.NOT_ACKED) and not conn.armed
+    assert FakeCANPico.last.closed
+
+
+def test_a_lost_port_leaves_it_offline_and_disarmed(conn):
+    FakeCANPico.records = quiet_records()
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    conn.arm()
+
+    def on_read(port, n):
+        raise serial.SerialException("device disconnected")
+    FakeCANPico.on_read = on_read
+    assert conn.wait(5)
+    assert conn.state == "offline" and "lost the CANPico" in conn.reason and not conn.armed
+
+
+def test_a_board_that_cant_be_opened_says_why(conn, monkeypatch):
+    def refuse(*a, **k):
+        raise serial.SerialException(13, "could not open port /dev/ttyACM0: [Errno 13] Permission denied")
+    monkeypatch.setattr(board.serial, "Serial", refuse)
+    conn.connect()
+    assert conn.wait(5)
+    assert conn.state == "offline" and "dialout" in conn.reason
+
+
+def test_closing_waits_for_offline(conn):
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    assert conn.close(5) and conn.state == "offline" and FakeCANPico.last.closed
+
+
+def test_no_switching_while_recording(conn, tmp_path):
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    conn.record_to(recording.Recording(str(tmp_path / "r.pcap")))
+    wait_for(lambda: any(isinstance(e, recorder.RecordingStarted) for e in conn.lis.events))
+    with pytest.raises(safety.Refused, match="Recording"):
+        conn.set_mode("ack")
+    conn.stop_recording()
+    wait_for(lambda: any(isinstance(e, recorder.RecordingStopped) for e in conn.lis.events))
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+
+
+def test_a_bug_in_the_worker_still_ends_offline(conn, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("bug")
+    conn._listening = broken
+    conn.connect()
+    assert conn.wait(5) and conn.state == "offline" and "bug" in conn.reason
+
+
+def test_the_board_list_and_its_firmware(monkeypatch, tmp_path):
+    monkeypatch.setattr(board, "BY_ID", str(tmp_path / "*MicroPython*-if00"))
+    (tmp_path / "usb-MicroPython_Board_in_FS_mode_b-if00").touch()
+    (tmp_path / "usb-MicroPython_Board_in_FS_mode_a-if00").touch()
+    (tmp_path / "usb-Espressif-if00").touch()
+    assert [Path(p).name[-6:] for p in board.list_boards()] == ["a-if00", "b-if00"]
+
+    class Repl:
+        def __init__(self, *a, **k):
+            assert k.get("exclusive")
+            self.out, self.written = b"", b""
+
+        def write(self, b):
+            self.written += b
+            if b.endswith(b"\x02"):
+                self.out += b"\r\nMicroPython v1.16 on 2021-09-01; Raspberry Pi Pico with RP2040\r\n>>> "
+
+        def read(self, n):
+            b, self.out = self.out, b""
+            return b
+
+        def close(self):
+            pass
+    monkeypatch.setattr(board.serial, "Serial", Repl)
+    assert board.info("x", wait=0.5) == "MicroPython v1.16 on 2021-09-01; Raspberry Pi Pico with RP2040"
+    assert "dialout" in board.opening_error("x", PermissionError(13, "Permission denied"))
+    assert "dialout" not in board.opening_error("x", OSError(2, "No such file"))
+
+
+def test_ports_are_opened_locked(fake, monkeypatch):
+    seen = {}
+
+    class Spy(FakeCANPico):
+        def __init__(self, *a, **k):
+            seen.update(k)
+            super().__init__(*a, **k)
+    monkeypatch.setattr(board.serial, "Serial", Spy)
+    board.Board("fake").close()
+    assert seen.get("exclusive") is True
+
+
+def test_made_up_records_are_whole():
+    assert len(quiet_records(3)[0]) == 19 and len(error_record(0, CRC_ERROR)) == 19
+    assert struct.unpack(">I", quiet_records(1)[0][7:11])[0] == 0x123 << 18

@@ -8,33 +8,61 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 
 ## The code
 
-`./capture`, `./replay` and, from phase 3 of #14, the desktop app are front ends over one core:
-the `canpico` package (#20, ADR 0003). The command line's front ends, `canpico_capture.py` and
-`canpico_replay.py`, hold only the options, the printing and the exit status.
+`./capture`, `./replay` and the desktop app (`./canpico-app`) are front ends over one core: the
+`canpico` package (#20, ADR 0003). The command line's front ends, `canpico_capture.py` and
+`canpico_replay.py`, hold only the options, the printing and the exit status. The app's,
+`canpico_app/`, holds only its window and pages (#22).
 
 | Module | What it holds |
 |---|---|
 | `canpico/board.py` | One program on one CANPico: finding the port, the upload through the raw REPL, `READY`, writing without waiting, and the stop (`END`, then Ctrl-C, then back to the REPL) |
 | `canpico/stopping.py` | The stop request, and Ctrl-C, SIGTERM and SIGHUP for the command line |
 | `canpico/files.py` | Frames, and the pcap, pcapng, candump and CSV files |
-| `canpico/recorder.py` | The recorder: its program for the board, the records into the pcap and the log, and `record()` |
+| `canpico/recorder.py` | The recorder: its program for the board, the records, `Listening` (the session, whose files can start and stop while it runs) and `record()` (one file from start to end) |
 | `canpico/replayer.py` | The replayer: its program for the board, the timing, and `replay()` |
+| `canpico/ecu.py` | The ECUs' IDs, both cars' broadcast rows (decoded and encoded), ISO-TP, read requests and their replies, and the identify reply's masking |
+| `canpico/monitor.py` | What Watch shows: per ID, the trace, bus load, error events, TEC and REC, decoded values, polls, the broadcast's timing; and what the car guard looks for |
+| `canpico/recording.py` | The app's recording: splitting by size or time, a trigger with the seconds before it, markers |
+| `canpico/safety.py` | Arming per connection, and the car guard |
+| `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, Stop |
 
 - **Sessions report through events.** `record()` and `replay()` give them to a callback, in
   the session's own thread: the recorder's `Started` and `Progress`, the replayer's
   `Progress`, once a second. They return a result with the counts and why they stopped. The
   core never prints, exits or needs GTK.
-- **Board I/O runs in the thread that calls the session.** The app will run sessions off its
-  UI thread and pass their events to it.
+- **Board I/O runs in the thread that calls the session.** The app runs them in a worker
+  thread (`canpico/connection.py`) and passes their events to its UI thread. The UI reads the
+  monitor four times a second.
 - **Stopping is one request** (`Stop`), checked at every pass of a session's loop. A signal
   handler or another thread sets it, and a session always stops the same way: `END`, the lines
   still on their way, the last status and `OFFLINE`, then Ctrl-C if that doesn't come within
   3 s.
 - **One session per port** in a program. A `/dev/serial/by-id` link and the port it points to
-  count as one.
+  count as one. The port is also locked while it's open (`exclusive`), so a second program
+  can't use it at the same time.
 - **Errors:** `BoardError`, with a message for people, when the CANPico can't be found, opened
   or started. A program that didn't start is stopped, and its port freed. A recording whose
   file can't be written stops the CANPico before saying so.
+
+## The app (`canpico_app/`, #22)
+
+- **The header** always shows the board's state: *Offline*, *Listen only*, *Acknowledging* or
+  *Transmitting*, from the session's own start, with TEC, REC and the error state from the
+  board's status line. Stop (Ctrl+.) and the bench switch are beside it.
+- **Every connection starts listen-only and disarmed.** Switching to acknowledging, or to the
+  beacon, restarts the session with the new program: the board goes offline in between.
+  Nothing switches while recording.
+- **Transmitting** (in this phase, only the bench beacon) needs bench mode armed for this
+  connection, after a confirmation that names what will transmit. Then the car guard: 2 s of
+  listening with none of the ECU's traffic (`0x0CBB0001`, `0x0CBE0111`, `0x32E`), and during
+  the run, a stop as soon as any appears (back to listen-only, disarmed) or once 200
+  acknowledge errors say nothing is acknowledging (offline). The guard is a heuristic; arming is
+  the safeguard.
+- **Always offline at the end:** Stop, closing the window (it waits for `OFFLINE`, at most
+  10 s), Ctrl+Q, SIGINT, SIGTERM or SIGHUP, a lost port, or a fault in the worker. If the app
+  itself dies, the board goes offline by itself 2 s later.
+- **Recordings** go in a folder outside the repository (Documents/CANPico by default); one
+  inside it is refused.
 
 ## Two halves
 

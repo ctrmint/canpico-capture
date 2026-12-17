@@ -11,6 +11,11 @@ prints, exits or needs GTK:
 board      one program on one CANPico: upload, lines both ways, always offline at the end
 stopping   the stop request, and Ctrl-C, SIGTERM and SIGHUP for the command line
 files      CAN frames, and the pcap, pcapng, candump and CSV files they're kept in
-recorder   recording to pcap and a candump log, counting what was lost
+recorder   listening and recording to pcap and a candump log, counting what was lost
 replayer   replaying a recording at its timing (BENCH ONLY: it transmits)
+ecu        the ECUs' IDs, broadcast rows, ISO-TP and polls, and the identify reply's masking
+monitor    what's on the bus, for Watch and the car guard
+recording  the app's recording: split, triggered, with markers
+safety     arming per connection and the car guard
+connection one board as the app uses it: sessions in a worker thread, Stop, always offline
 """
