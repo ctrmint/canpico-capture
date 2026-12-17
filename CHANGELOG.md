@@ -22,6 +22,21 @@
   - **The recorded order is kept:** frames go through the controller's FIFO queue.
   - **"sent" now counts frames acknowledged on the bus,** not frames queued.
   - `--help` says `--seconds` is a stretch of the recording, not a run time.
+- **The recorder counts the frames it misses (#9, CAP-10, CAP-04):**
+  - **Frames it couldn't keep are counted,** shown while recording and in the summary, and
+    marked where they happened: an RX-overflow error frame in the pcap, a comment in the log.
+    The CANPico's own overflow records give the exact count; numbered lines show any lost on the
+    way to the laptop.
+  - **About 3,000 frames a second,** up from about 220: the CANPico sends its records in
+    batches through its byte output. Its text output sent each character in its own USB
+    packet; that is the likely cause of #9's losses, not yet confirmed.
+  - **Error events are counted:** the CANPico kept none before, because the recorder didn't
+    ask for them, so every recording said `errors 0`.
+  - **A remote frame keeps its DLC** in the pcap and the log (`#R3`).
+- **The recorder always leaves the CANPico offline (#16, CAP-05):** Ctrl-C, SIGTERM and SIGHUP
+  stop it cleanly, also when it was started in the background; the CANPico goes offline by
+  itself 2 s after the laptop side stops; and the summary says whether the CANPico confirmed
+  it's offline, with exit status 1 if it didn't.
 
 ## 1.0 (2026-11-28)
 
