@@ -161,10 +161,48 @@ answers read requests, so a dash or a CAN node can be tested on the bench, polli
 - **At the end:** the frames sent and skipped, requests answered, unanswered and dropped, and the
   longest gap between a request's frames.
 
+## A flood (bench only)
+
+`./flood` makes the CANPico load the bus: it makes frames itself, on the board, and keeps its
+32-frame transmit queue fed, at a set rate, a bus load, in bursts or as fast as the bus takes
+them. It measures the rate reached from the controller's own transmit times. **It transmits as
+fast as it's set to, so it never goes on a car.** It refuses to run without `--bench`.
+
+```bash
+./flood --bench --id 18FF0001 --data 21 --rate 2000 --seconds 10    # 2,000 frames a second
+./flood --bench --id 18FF0001 --data 21 --fill counter --max         # as fast as the bus takes them
+./flood --bench --ids 100-1FF --data 21 --load 50 --seconds 10       # half the bus, IDs in turn
+./flood --bench --random-ids 18FF0000-18FF00FF --data 21 --fill random --max
+./flood --bench --id 123 --data A5 --burst 32 --every 20             # 32 back to back every 20 ms
+./flood --bench --id 18FF0001 --data 21 --ramp 500:3500:500          # each rate for 5 s
+```
+
+- **The IDs:** `--id`, `--ids` (a range in turn) or `--random-ids` (random in a range). Up to
+  three hex digits is 11-bit, longer 29-bit. Nothing is ever sent on the ECU's request ID,
+  `0x0CBE1101`: a range or random IDs skip it, and a flood on it alone is refused.
+- **The data:** `--data` gives the leading bytes; `--fill` what follows, up to `--dlc` bytes
+  (8 by default): zeros (`fixed`), a `counter` (its last bytes, up to 4, from 1) or `random`
+  bytes. On a bench with a CAN node, keep byte 0 outside the broadcast's row numbers (1 to 8
+  and FF), as `21` is, so the node can't take the flood for an ECU's broadcast.
+- **The pace:** `--rate` in frames a second, `--load` in percent of the bus (without stuff bits,
+  so a little more in fact), `--max`, `--burst` with `--every` (ms), or `--ramp FROM:TO:STEP` with
+  `--step-seconds` (5 by default). `--seconds` stops it (a ramp has its own length).
+- **What the CANPico reaches** (bench, 2026-12-17, 500 kbit/s): about 2,970 frames a second of
+  29-bit, 8-byte frames of zeros, 3,120 with random IDs and data (fewer stuff bits), 3,640 of
+  11-bit ones, and 7,200 of 11-bit frames with no data. The CANPico leaves about 35 µs between
+  frames itself, so it can't fill the bus completely.
+- **Skipped** frames were due with no room in the transmit queue: the bus took fewer than asked.
+  A ramp past the bus's limit shows where that is.
+- **Wiring and acknowledging** as for `./replay`. It stops after 6 s with nothing acknowledged.
+- **The car guard:** if the ECU's traffic appears (its broadcast or replies), it goes offline at
+  once and says so.
+- **At the end:** the frames sent and skipped, the rate reached at the last rate set (each step's
+  for a ramp), and the controller's TEC and REC.
+
 ## Test scenarios
 
-`./scenario` runs test scenarios: text files of steps that listen, acknowledge, send made-up frames
-or simulate the ECU, with checks on what each counts, and a Markdown and a JSON report of each run.
+`./scenario` runs test scenarios: text files of steps that listen, acknowledge, send made-up frames,
+simulate the ECU or flood the bus, with checks on what each counts, and a Markdown and a JSON report of each run.
 The format and the starter set are in [scenarios.md](scenarios.md).
 
 ```bash
@@ -216,12 +254,15 @@ make venv                                          # sees the system's GTK
 - **Simulate (bench only):** a simulated ECU, as `./simulate`: the car, a made-up drive or held
   values, and the broadcast's ID, then *Simulate*. The answers' delay and the share left
   unanswered can change while it runs. It shows its counts and the values it is sending.
+- **Flood (bench only):** a flood, as `./flood`: the IDs, the data and the pace, then *Flood*.
+  The rate set and reached, the bus load, sent, skipped, TEC and REC, once a second; a ramp's
+  steps at its end. The rate and the load can change while it runs.
 - **Scenarios:** the starter set, and files opened from disk, with what each needs. *Run*, then
   each step's state and checks as they come, and the result with its report. One that only
   listens runs once connected; one that transmits needs bench mode too. *Stop scenario* ends it
   and the CANPico listens again. Reports go in `reports` beside the recordings.
 - **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection
-  transmit: the bench beacon, Replay, Create's *Send*, Simulate and scenarios that transmit. Before transmitting, the app listens
+  transmit: the bench beacon, Replay, Create's *Send*, Simulate, Flood and scenarios that transmit. Before transmitting, the app listens
   for 2 s and refuses if the ECU's traffic is there; it stops if the ECU appears. That check
   can't see a sleeping ECU: **never arm it on a car.**
 - **No ECU writes:** on the ECU's request ID `0x0CBE1101`, only read requests are ever sent.
@@ -235,7 +276,7 @@ make venv                                          # sees the system's GTK
 | Ctrl+R | Record or stop recording |
 | Ctrl+M | Add a marker |
 | Ctrl+P | Pause the trace |
-| Alt+1 to Alt+7 | Connect, Watch, Record, Replay, Create, Simulate, Scenarios |
+| Alt+1 to Alt+8 | Connect, Watch, Record, Replay, Create, Simulate, Flood, Scenarios |
 | Ctrl+Q | Quit |
 
 ## Troubleshooting

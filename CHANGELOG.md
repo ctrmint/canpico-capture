@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **The flood (#30, CAP-17):** frames made on the CANPico itself, so USB isn't the limit.
+  - **`./flood --bench`** and a **Flood** page in the app (Alt+7; Scenarios moves to Alt+8): one
+    ID, a range in turn or random IDs; leading bytes, then zeros, a counter or random bytes; at a
+    rate, a bus load, in bursts, as fast as the bus takes them, or a ramp of rates.
+  - **The rate reached is measured on the wire,** from the controller's own transmit times, and
+    shown once a second with the bus load, frames sent and skipped, TEC and REC; a ramp shows each
+    step's. The app can change the rate while it runs.
+  - **Up to what the CANPico can send** (bench, 2026-12-17, 500 kbit/s): about 2,970 frames a
+    second of 29-bit, 8-byte frames, 3,640 of 11-bit ones. The frames are made by MicroPython's
+    viper code, a few µs each.
+  - **Never on `0x0CBE1101`:** ranges and random IDs skip it, and a flood on it alone is refused,
+    on the laptop and on the board.
+  - **Guarded like a replay:** bench mode, 2 s of listening first in the app, offline at once on
+    the ECU's traffic, and a stop when nothing acknowledges.
+  - **A `flood` step in scenarios,** and a starter scenario, `flood.scenario`.
 - **Test scenarios (#28, CAP-19):** text files of steps that listen, acknowledge, send made-up
   frames or simulate the ECU, with checks on what each counts (`docs/scenarios.md`).
   - **`./scenario list`, `check` and `run`,** and a **Scenarios** page in the app: each step's

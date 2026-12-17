@@ -22,7 +22,7 @@ that changes it, then the issues that quote it.
 | `CAP-14` | Create frames and sequences, set values in engineering units, and write made-up recordings. | #14, #24 | ADR 0003 |
 | `CAP-15` | Simulate the ECU: the broadcast, and answers to read requests with a settable delay and share left unanswered, with the 420R profile as measured and the 620R's labelled inferred. One copy, here; a test keeps it to the node's poll table. | #14, #26 | ADR 0003 |
 | `CAP-16` | Replay in the app, with CAP-08 and CAP-09's behaviour, and nothing acknowledging detected within 2 s. | #14, #24 | ADR 0003 |
-| `CAP-17` | Flood and stress, generated on the board, up to the bus's limit, with the rate reached measured and shown. | #14 | ADR 0003 |
+| `CAP-17` | Flood and stress, generated on the board, up to the bus's limit, with the rate reached measured and shown. | #14, #30 | ADR 0003 |
 | `CAP-18` | Inject faults on the bench, only those the CAN controller can make: silence, the wrong bitrate, malformed rows, late or missing poll replies. Error frames are left for a later research issue. | #14 | ADR 0003 |
 | `CAP-19` | Test scenarios in text files, with made-up data only, run from the app or the command line, each run with a Markdown and a JSON report. | #14, #28 | ADR 0003 |
 | `CAP-20` | Program checks: the device's transmit boundary per mode, the node's log against the recording, and delay and loss end to end through the node's stream. | #14 | ADR 0003 |

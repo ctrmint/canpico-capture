@@ -16,6 +16,7 @@ from conftest import FakeBoard  # noqa: E402
 from test_capture import FakeCANPico, frame_record  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
 from test_simulator import FakeSim  # noqa: E402
+from test_flood import FakeFlood  # noqa: E402
 
 ROOT = Path(__file__).parents[1]
 
@@ -119,6 +120,32 @@ def test_listening_only_doesnt_transmit():
     ("simulate 420R for 1 s broadcast\n", "Line 2: broadcast <ID> or broadcast off"),
     ("simulate 420R for 1 s fast\n", "Line 2: not understood: fast"),
     ("simulate 420R for 1 s\n  expect heard = 0\n", "Line 3: a simulate step counts sent"),
+    ("flood 1 s at max\n  ids 123\n", "Line 2: flood for <time> at"),
+    ("flood for 1 s at\n  ids 123\n", "Line 2: flood for <time> at"),
+    ("flood for 1 s at fast\n  ids 123\n", "Line 2: flood for <time> at"),
+    ("flood for 1 s at 0 fps\n  ids 123\n", "Line 2: a rate of 1 to 20000 fps"),
+    ("flood for 1 s at 20001 fps\n  ids 123\n", "Line 2: a rate of 1 to 20000 fps"),
+    ("flood for 1 s at 101 %\n  ids 123\n", "Line 2: a load of more than 0"),
+    ("flood for 1 s at max\n", "Line 2: a flood step needs an ids line"),
+    ("flood for 1 s\n  ids 123\n", "Line 2: flood for <time> at"),
+    ("flood for 1 s at max\n  ids\n", "Line 3: ids <ID>"),
+    ("flood for 1 s at max\n  ids 123 random\n", "Line 3: random IDs need a range"),
+    ("flood for 1 s at max\n  ids 100-1FF often\n", "Line 3: ids <ID>"),
+    ("flood for 1 s at max\n  ids 100-18FF0000\n", "Line 3: both ends 11-bit"),
+    ("flood for 1 s at max\n  ids 1FF-100\n", "Line 2: A range from a lower ID"),
+    ("flood for 1 s at max\n  ids 0CBE1101\n", "Line 2: No flood on 0x0CBE1101"),
+    ("flood for 1 s at max\n  ids 123\n  data zz\n", "Line 4: Not hex bytes"),
+    ("flood for 1 s at max\n  ids 123\n  data 21 counter length\n", "Line 4: length <0 to 8>"),
+    ("flood for 1 s at max\n  ids 123\n  data 21 counter length 9\n", "Line 4: length <0 to 8>"),
+    ("flood for 1 s at max\n  ids 123\n  data 21 counter soon\n", "Line 4: not understood: soon"),
+    ("flood for 1 s at max\n  ids 123\n  data 00 00 00 00 00 00 00 00 counter\n", "Line 2: No bytes left"),
+    ("flood for 1 s at max\n  ids 123\n  burst 5 every 10 ms\n", "Line 4: a burst line, or a pace"),
+    ("flood for 1 s\n  ids 123\n  burst 5\n", "Line 4: burst <n> every <time>"),
+    ("flood for 1 s\n  ids 123\n  burst 33 every 10 ms\n", "Line 2: Bursts of 1 to 32"),
+    ("flood for 1 s at max\n  ids 123\n  frame 123 00 every 10 ms\n", "Line 4: frame lines belong under a send"),
+    ("flood for 1 s at max\n  ids 123\n  bark\n", "Line 4: under a flood step"),
+    ("flood for 1 s at max\n  ids 123\n  expect heard = 0\n", "Line 4: a flood step counts made"),
+    ("listen 1 s\n  ids 123\n", "Line 3: under a step"),
 ])
 def test_what_isnt_read(body, wanted):
     if wanted is None:
@@ -147,6 +174,26 @@ def test_a_heading_after_the_steps_is_a_step():
     assert "Line 3: no step About:" in str(e.value)
 
 
+def test_flood_steps_are_read():
+    s = sc("flood for 10 s at max\n  ids 18FF0001\n  data 21 counter\n"
+           "flood for 5 s at 2000 fps\n  ids 100-1FF\n  data 21 00 random length 6\n"
+           "flood for 5 s at 50%\n  ids 0CBE1100-0CBE1102 random\n"
+           "flood for 5 s\n  ids 123\n  burst 20 every 50 ms\n")
+    assert s.transmits and s.seconds == 25 + 4 * 2
+    a, b, c, d = s.steps
+    assert (a.pace, a.plan.lo, a.plan.ext, a.plan.lead, a.plan.fill, a.plan.rate) == ("max", 0x18FF0001, True,
+                                                                                     b"\x21", "counter", 0)
+    assert (b.pace, b.plan.pick, b.plan.lo, b.plan.hi, b.plan.ext, b.plan.dlc) == ("rate", "range", 0x100, 0x1FF,
+                                                                                    False, 6)
+    assert (c.pace, c.load, c.plan.pick, c.plan.rate) == ("load", 50, "random", 0)
+    assert (d.pace, d.plan.burst, d.plan.every) == ("burst", 20, 50)
+    assert a.describe() == "Flood 18FF0001 for 10 s, 8 bytes: 21, then a counter, as fast as the bus takes them"
+    assert b.describe() == "Flood 100 to 1FF in turn for 5 s, 6 bytes: 21 00, then random bytes, 2,000 a second"
+    assert c.describe() == ("Flood 0CBE1100 to 0CBE1102 at random, skipping 0CBE1101 for 5 s, 8 bytes of zeros, "
+                            "50% of the bus")
+    assert d.describe() == "Flood 123 for 5 s, 8 bytes of zeros, bursts of 20 every 50 ms"
+
+
 def test_unanswered_with_the_percent_sign_attached():
     assert sc("simulate 420R for 1 s unanswered 25%\n").steps[0].unanswered == 25
 
@@ -167,8 +214,8 @@ STARTER = sorted((ROOT / "scenarios").glob("*.scenario"))
 
 
 def test_the_starter_set_is_there():
-    assert [p.name for p in STARTER] == ["acknowledged.scenario", "busy-bus.scenario", "node-polling.scenario",
-                                         "quiet-bus.scenario"]
+    assert [p.name for p in STARTER] == ["acknowledged.scenario", "busy-bus.scenario", "flood.scenario",
+                                         "node-polling.scenario", "quiet-bus.scenario"]
     assert scenario.starter_folder() == str(ROOT / "scenarios")
 
 
@@ -184,6 +231,11 @@ def test_the_starter_set_is_made_up_and_safe_on_the_bench(path):
         for f in st.frames:
             assert f.cid not in (ecu.BROADCAST_ID, ecu.REQUEST_ID, ecu.REPLY_ID, 0x32E)
             assert all(d[:1] and d[0] not in (*range(1, 9), 0xFF) for d in f.datas)
+        if st.kind == "flood":
+            p = st.plan
+            assert not ({p.lo, p.last} & {ecu.BROADCAST_ID, ecu.REQUEST_ID, ecu.REPLY_ID, 0x32E})
+            assert not (p.lo <= ecu.BROADCAST_ID <= p.last or p.lo <= 0x32E <= p.last)
+            assert p.lead[:1] and p.lead[0] not in (*range(1, 9), 0xFF)
         if st.kind == "simulate":
             assert path.name == "node-polling.scenario" and "POLL" in s.needs and "display" in s.needs
 
@@ -286,6 +338,40 @@ def test_a_simulate_step(fake, quick):
 def test_a_simulator_with_no_broadcast_sends_only_the_memory(fake, quick):
     r, _ = run(sc("simulate 420R for 0.3 s broadcast off\n  expect sent = 0\n"))
     assert r.result == "passed" and FakeSim.last.rows == {} and FakeSim.last.mem
+
+
+def test_a_flood_step(fake, quick):
+    s = sc("flood for 1.3 s at 1000 fps\n  ids 18FF0001\n  data 21 counter\n  expect sent > 900\n"
+           "  expect skipped = 0\n  expect rate > 900\n  expect rate < 1100\n  expect tec = 0\n")
+    r, events = run(s)
+    o = r.outcomes[0]
+    assert r.result == "passed", (o.why, o.checks)
+    assert o.guard == {"heard": 0, "ecu": 0}
+    w = FakeFlood.last.written
+    assert b"\nguard = True\n" in w and b"\nrate = 1000\n" in w and b"\nFILL = 1\n" in w
+    assert set(o.counts) == {"made", "sent", "skipped", "rate", "tec", "rec"}
+    assert any(isinstance(e, scenario.StepProgress) and e.counts.get("sent") for e in events)
+
+
+def test_a_flood_at_a_load_takes_the_runs_bitrate(fake, quick):
+    r, _ = run(sc("flood for 0.3 s at 50 %\n  ids 18FF0001\n  data 21\n  expect tec = 0\n"), bitrate=250000)
+    want = round(0.5 * 250000 / 131)
+    assert r.result == "passed" and b"\nrate = %d\n" % want in FakeFlood.last.written
+    assert b"BITRATE_250K" in FakeFlood.last.written
+
+
+def test_a_flood_at_max_that_reaches_too_little_fails_its_check(fake, quick):
+    FakeFlood.bus_fps = 1000
+    r, _ = run(sc("flood for 0.8 s at max\n  ids 18FF0001\n  data 21\n  expect rate > 2000\n"))
+    assert r.result == "failed" and not r.outcomes[0].failed and r.why is None
+    (c, wanted, got, ok), = r.outcomes[0].checks
+    assert c.name == "rate" and not ok and 900 <= got <= 1100
+
+
+def test_the_board_ending_a_flood_step(fake, quick):
+    FakeFlood.offline_after = (1, "ecu")
+    r, _ = run(sc("flood for 5 s at max\n  ids 18FF0001\n  data 21\n  expect tec = 0\nlisten 1 s\n"))
+    assert r.result == "failed" and r.why == scenario.ECU_SEEN and r.outcomes[1] is None
 
 
 def test_a_wait(fake, quick):

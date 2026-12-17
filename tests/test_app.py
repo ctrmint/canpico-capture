@@ -43,6 +43,7 @@ from test_app_core import quiet_records  # noqa: E402
 from test_capture import FakeCANPico, frame_record, frames_in  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
 from test_simulator import FakeSim  # noqa: E402
+from test_flood import FakeFlood  # noqa: E402
 
 
 def spin(cond=lambda: False, timeout=5.0):
@@ -533,6 +534,103 @@ def test_stop_ends_the_simulator_offline(win):
     assert not win.conn.armed and FakeSim.last.closed
 
 
+# Flood (CAP-17, #30).
+
+def test_flood_waits_for_bench_mode_and_takes_a_new_rate(win):
+    page = win.flood_page
+    assert not page.button.get_sensitive() and page.button.get_visible()                 # offline
+    assert page.state_row.get_subtitle() == "18FF0001, 8 bytes: 21, as fast as the bus takes them"
+    assert page.limit_label.get_label() == "3,816" and not page.last.get_sensitive()      # one ID: greyed
+    page.first.set_text("0CBE1101")
+    assert page.state_row.get_subtitle() == "No flood on 0x0CBE1101: only read requests go there"
+    page.first.set_text("zz")
+    assert page.first.has_css_class("error") and page.limit_label.get_label() == "–"
+    page.first.set_text("18FF0001")
+    assert not page.first.has_css_class("error")
+    page.pick.set_selected(1)
+    assert page.last.get_sensitive()
+    page.pick.set_selected(0)
+    page.pace.set_selected(1)                                                            # frames a second
+    page.rate.set_value(500)
+    assert page.rate.get_sensitive() and not page.load.get_sensitive() and not page.burst.get_sensitive()
+    assert page.state_row.get_subtitle().endswith("500 a second")
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    real_sleep(0.25)
+    spin(timeout=0.1)
+    assert not page.button.get_sensitive() and page.button.get_visible()   # not armed: greyed, not hidden
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: page.button.get_sensitive())
+    page.toggle()
+    assert spin(lambda: page.running and page.button.get_label() == "Stop flood")
+    assert win.badge.get_label() == "Transmitting" and not page.first.get_sensitive() and page.rate.get_sensitive()
+    assert spin(lambda: page.counts.labels["Sent"].get_label() not in ("–", "0"), 3)
+    assert page.counts.labels["Set, a second"].get_label() == "500"
+    page.rate.set_value(1500)                                         # changed while it runs
+    assert spin(lambda: FakeFlood.last.rates == [1500])
+    assert spin(lambda: page.counts.labels["Set, a second"].get_label() == "1,500", 3)
+    assert page.state_row.get_subtitle().endswith("1,500 a second")
+    assert not win.replay_page.button.get_sensitive() and not win.simulate_page.button.get_sensitive()
+    win.activate_action("win.record", None)
+    assert win.last_refusal == "Flooding"
+    page.toggle()
+    assert spin(lambda: not page.running and win.badge.get_label() == "Listen only")
+    assert page.state_row.get_title() == "Stopped" and win.conn.armed and page.first.get_sensitive()
+    w = FakeFlood.last.written
+    assert b"\nrate = 500\n" in w and b"\nguard = True\n" in w and FakeFlood.last.closed
+
+
+def test_a_flood_ramp_lists_its_steps(win):
+    page = win.flood_page
+    page.pace.set_selected(4)
+    page.ramp_from.set_value(1000)
+    page.ramp_to.set_value(2000)
+    page.ramp_step.set_value(1000)
+    page.step_seconds.set_value(1)
+    assert not page.seconds.get_sensitive() and page.ramp_from.get_sensitive() and not page.rate.get_sensitive()
+    assert page.no_steps.get_visible() and not page.no_steps.get_sensitive()
+    armed_and_listening(win)
+    page.toggle()
+    assert spin(lambda: page.running)
+    assert page.state_row.get_subtitle() == "18FF0001, 8 bytes: 21, a ramp from 1,000 to 2,000 a second"
+    assert spin(lambda: not page.running, 8)
+    assert [r.get_title() for r in page.ramp_rows] == ["1,000 a second", "2,000 a second"]
+    assert not page.no_steps.get_visible()
+    assert FakeFlood.last.rates == [2000] and spin(lambda: win.badge.get_label() == "Listen only")
+    real_sleep(0.3)                                                   # the car guard's listening first
+    spin(timeout=0.1)
+    page.toggle()                                                     # a second run starts a new list
+    assert spin(lambda: page.running)
+    assert page.ramp_rows == [] and page.no_steps.get_visible()
+    page.toggle()
+    assert spin(lambda: not page.running and win.badge.get_label() == "Listen only")
+
+
+def test_the_guard_on_the_board_ends_a_flood_in_the_app(win):
+    page = win.flood_page
+    armed_and_listening(win)
+    FakeFlood.offline_after = (1, "ecu")
+    page.toggle()
+    assert spin(lambda: win.status.get_label() == safety.ECU_SEEN and win.badge.get_label() == "Listen only")
+    assert page.state_row.get_title().startswith("Stopped: the ECU") and not win.conn.armed
+    assert not win.bench.get_active() and not page.running
+
+
+def test_stop_ends_a_flood_offline(win):
+    page = win.flood_page
+    armed_and_listening(win)
+    page.pace.set_selected(3)                                         # bursts
+    page.toggle()
+    assert spin(lambda: page.running)
+    assert page.counts.labels["Set, a second"].get_label() == "–"
+    win.activate_action("win.stop", None)
+    assert spin(lambda: win.badge.get_label() == "Offline")
+    assert not page.running and page.button.get_label() == "Flood" and not page.button.get_sensitive()
+    assert not win.conn.armed and FakeFlood.last.closed and b"\nBURST = 20\n" in FakeFlood.last.written
+
+
 # Scenarios (CAP-19, #28).
 
 def a_scenario(tmp_path, name, text):
@@ -545,7 +643,8 @@ def test_scenarios_lists_the_starter_set_and_runs_one_that_listens(win, tmp_path
     page = win.scenarios_page
     assert page.folder == str(tmp_path / "recordings" / "reports")
     names = [os.path.basename(p) for p, _ in page.items]
-    assert names == ["acknowledged.scenario", "busy-bus.scenario", "node-polling.scenario", "quiet-bus.scenario"]
+    assert names == ["acknowledged.scenario", "busy-bus.scenario", "flood.scenario", "node-polling.scenario",
+                     "quiet-bus.scenario"]
     assert page.current().title == "Made-up frames acknowledged" and page.kind_row.get_title() == "Bench only"
     page.select(names.index("quiet-bus.scenario"))
     assert page.kind_row.get_title() == "Listens only" and page.needs_row.get_subtitle().startswith("a CAN node")

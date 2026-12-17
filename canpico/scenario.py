@@ -1,5 +1,5 @@
-"""Test scenarios in text files (CAP-19, #28): steps that listen, acknowledge, send made-up frames
-or simulate the ECU, with checks on what each step counts, and a Markdown and a JSON report of
+"""Test scenarios in text files (CAP-19, #28): steps that listen, acknowledge, send made-up frames,
+simulate the ECU or flood the bus (CAP-17, #30), with checks on what each step counts, and a Markdown and a JSON report of
 every run.
 
 A scenario (docs/scenarios.md):
@@ -15,8 +15,8 @@ A scenario (docs/scenarios.md):
       expect sent = all
       expect skipped = 0
 
-Made-up data only: no step reads a recording. Each step uses the core's own recorder, replayer
-or simulator, with their guards on the board, and before each step that transmits the runner
+Made-up data only: no step reads a recording. Each step uses the core's own recorder, replayer,
+simulator or flood, with their guards on the board, and before each step that transmits the runner
 listens for 2 s and stops the run if any of the ECU's traffic is heard. The board is left offline
 after every step.
 """
@@ -29,9 +29,9 @@ import re
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from . import create, ecu, recorder, replayer, simulator
+from . import create, ecu, flood, recorder, replayer, simulator
 from .board import BoardError
 from .monitor import Monitor, parse_status
 from .safety import ECU_SEEN, LISTEN
@@ -47,16 +47,17 @@ COUNTS = {                 # what each kind of step counts, for its checks, in r
     "acknowledge": ("heard", "ids", "errors", "missed", "ecu", "tec", "rec"),
     "send": ("planned", "handed", "sent", "skipped", "late", "refused", "tec", "rec"),
     "simulate": ("sent", "skipped", "answered", "unanswered", "dropped", "gap", "tec", "rec"),
+    "flood": ("made", "sent", "skipped", "rate", "tec", "rec"),
     "wait": (),
 }
-TRANSMITTING = ("send", "simulate")
+TRANSMITTING = ("send", "simulate", "flood")
 OPS = {"=": lambda a, b: a == b, "!=": lambda a, b: a != b, "<": lambda a, b: a < b,
        "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 WORDS = {"heard": "frames heard", "ids": "IDs heard", "errors": "error events", "missed": "frames missed",
          "ecu": "the ECU's frames", "tec": "TEC", "rec": "REC", "planned": "frames planned",
          "handed": "handed over", "sent": "sent", "skipped": "skipped", "late": "late",
          "refused": "refused", "answered": "answered", "unanswered": "unanswered", "dropped": "dropped",
-         "gap": "longest gap in a request, µs"}
+         "gap": "longest gap in a request, µs", "made": "frames made", "rate": "frames a second reached"}
 
 
 class Invalid(ValueError):
@@ -95,6 +96,10 @@ class Step:
     delay_ms: int = 0
     unanswered: int = 0
     broadcast: object = None                      # simulate: None (the car's ID), "off", or (id, extended)
+    plan: flood.Plan | None = None                # flood: what to send; its rate is 0 for max or a load
+    pace: str | None = None                       # flood: rate, max, load or burst
+    load: float | None = None                     # flood: percent of the bus, made a rate at the run's bitrate
+    ids_line: int = 0                             # flood: its ids line
     checks: list = field(default_factory=list)
 
     @property
@@ -113,6 +118,12 @@ class Step:
                                  "no broadcast" if self.broadcast == "off" else
                                  f"broadcast on {id_text(self.broadcast)}" if self.broadcast else None) if k]
             return f"Simulate the {self.car} for {s}" + (", " + ", ".join(extra) if extra else "")
+        if self.kind == "flood":
+            p = self.plan
+            if p is None:
+                return f"Flood for {s}"
+            pace = f"{self.load:g}% of the bus" if self.load else p.pace_text()
+            return f"Flood {p.ids_text()} for {s}, {p.data_text()}, {pace}"
         return {"listen": "Listen", "acknowledge": "Acknowledge", "wait": "Wait"}[self.kind] + f" for {s}"
 
 
@@ -231,6 +242,82 @@ def parse_frame(words, line):
     return item
 
 
+FLOOD_USE = ("flood for <time> at <n> fps|max|<n> %, then an ids line, and a data or burst line if wanted; "
+             "or flood for <time> with a burst line")
+
+
+def parse_flood(words, line):
+    """flood for <time> [at <n> fps | at max | at <n> %]"""
+    if words[:1] != ["for"]:
+        raise Invalid(f"Line {line}: {FLOOD_USE}")
+    s, rest = step_seconds(words[1:], line)
+    st = Step("flood", s, line, plan=flood.Plan(0))
+    if not rest:
+        return st                                 # a burst line must follow
+    if rest[0] != "at" or len(rest) < 2:
+        raise Invalid(f"Line {line}: {FLOOD_USE}")
+    pace = " ".join(rest[1:]).replace(" ", "")
+    m = re.fullmatch(r"(\d+)fps|max|(\d+(?:\.\d+)?)%", pace)
+    if not m:
+        raise Invalid(f"Line {line}: {FLOOD_USE}")
+    if m.group(1):
+        st.pace, st.plan.rate = "rate", int(m.group(1))
+        if not 1 <= st.plan.rate <= flood.MAX_RATE:
+            raise Invalid(f"Line {line}: a rate of 1 to {flood.MAX_RATE} fps")
+    elif m.group(2):
+        st.pace, st.load = "load", float(m.group(2))
+        if not 0 < st.load <= 100:
+            raise Invalid(f"Line {line}: a load of more than 0 and at most 100 %")
+    else:
+        st.pace = "max"
+    return st
+
+
+def parse_flood_line(words, st, line):
+    """Under a flood step: ids <ID>[-<ID>] [random]; data [<bytes>] [counter|random] [length <n>];
+    burst <n> every <time>."""
+    p, key, rest = st.plan, words[0], words[1:]
+    if key == "ids":
+        if not rest or len(rest) > 2 or (len(rest) == 2 and rest[1] != "random"):
+            raise Invalid(f"Line {line}: ids <ID>, ids <ID>-<ID>, or ids <ID>-<ID> random")
+        lo, sep, hi = rest[0].partition("-")
+        p.lo, p.ext = parse_id(lo, line)
+        if sep:
+            hi_id, hi_ext = parse_id(hi, line)
+            if hi_ext != p.ext:
+                raise Invalid(f"Line {line}: both ends 11-bit (up to 3 hex digits) or both 29-bit")
+            p.hi, p.pick = hi_id, "random" if len(rest) == 2 else "range"
+        elif len(rest) == 2:
+            raise Invalid(f"Line {line}: random IDs need a range: ids <ID>-<ID> random")
+        st.ids_line = line
+    elif key == "data":
+        lead = []
+        while rest and rest[0] not in ("counter", "random", "length"):
+            lead.append(rest.pop(0))
+        try:
+            p.lead = create.parse_data(" ".join(lead))
+        except create.Invalid as e:
+            raise Invalid(f"Line {line}: {e}") from None
+        if rest and rest[0] in ("counter", "random"):
+            p.fill = rest.pop(0)
+        if rest[:1] == ["length"]:
+            if len(rest) < 2 or not re.fullmatch(r"[0-8]", rest[1]):
+                raise Invalid(f"Line {line}: length <0 to 8>")
+            p.dlc = int(rest[1])
+            rest = rest[2:]
+        no_more(rest, line)
+    elif key == "burst":
+        if len(rest) < 3 or not re.fullmatch(r"\d+", rest[0]) or rest[1] != "every":
+            raise Invalid(f"Line {line}: burst <n> every <time>")
+        every, more = parse_duration(rest[2:], line)
+        no_more(more, line)
+        if st.pace is not None:
+            raise Invalid(f"Line {line}: a burst line, or a pace after at: not both")
+        st.pace, p.burst, p.every = "burst", int(rest[0]), round(every * 1000)
+    else:
+        raise Invalid(f"Line {line}: under a flood step: ids, data, burst or expect")
+
+
 def parse_step(words, line):
     kind = words[0]
     if kind in ("listen", "acknowledge", "wait"):
@@ -277,6 +364,8 @@ def parse_step(words, line):
             else:
                 raise Invalid(f"Line {line}: not understood: {w}")
         return st
+    if kind == "flood":
+        return parse_flood(words[1:], line)
     raise Invalid(f"Line {line}: no step {kind}: {', '.join(COUNTS)}")
 
 
@@ -309,8 +398,11 @@ def parse(text, name=""):
                 if st.kind != "send":
                     raise Invalid(f"Line {n}: frame lines belong under a send step")
                 st.frames.append(parse_frame(words[1:], n))
+            elif st.kind == "flood":
+                parse_flood_line(words, st, n)
             else:
-                raise Invalid(f"Line {n}: under a step: expect, or frame under send")
+                raise Invalid(f"Line {n}: under a step: expect, frame under send, or ids, data and burst under "
+                              "flood")
             continue
         steps.append(parse_step(words, n))
     if not head.get("title"):
@@ -327,6 +419,15 @@ def parse(text, name=""):
                 raise Invalid(f"Line {st.line}: {e}") from None
             if n == 0:
                 raise Invalid(f"Line {st.line}: nothing to send in {seconds_text(st.seconds)}")
+        if st.kind == "flood":
+            if not st.ids_line:
+                raise Invalid(f"Line {st.line}: a flood step needs an ids line")
+            if st.pace is None:
+                raise Invalid(f"Line {st.line}: {FLOOD_USE}")
+            try:
+                st.plan.check()
+            except flood.Invalid as e:
+                raise Invalid(f"Line {st.line}: {e}") from None
     return Scenario(head["title"], head.get("about", ""), head.get("needs", ""), steps, text, name)
 
 
@@ -600,7 +701,7 @@ class Run:
 
     def _progress(self, i, t0, counts_of):
         def on_event(e):
-            if isinstance(e, (recorder.Progress, replayer.Progress, simulator.Progress)):
+            if isinstance(e, (recorder.Progress, replayer.Progress, simulator.Progress, flood.Progress)):
                 self.emit(StepProgress(i, time.time() - t0, counts_of(e)))
         return on_event
 
@@ -615,6 +716,8 @@ class Run:
             return self._listen(i, st, t0)
         if st.kind == "send":
             return self._send(i, st, t0)
+        if st.kind == "flood":
+            return self._flood(i, st, t0)
         return self._simulate(i, st, t0)
 
     def _listen(self, i, st, t0):
@@ -668,8 +771,22 @@ class Run:
                   "gap": s.get("gap_max_us", 0), "tec": status["tec"], "rec": status["rec"]}
         return self._ended(st, counts, r, t0)
 
+    def _flood(self, i, st, t0):
+        plan = st.plan
+        if st.load:
+            plan = replace(plan, rate=flood.rate_for_load(st.load, plan, self.bitrate))
+        r = flood.flood(self.port, plan, seconds=st.seconds, bitrate=self.bitrate, stop=self.stop, guard=True,
+                        no_ack=NO_ACK, on_event=self._progress(i, t0, lambda e: {
+                            "sent": e.sent, "skipped": e.skipped,
+                            "rate": None if e.reached is None else round(e.reached)}))
+        s = r.state
+        status = parse_status(s.get("status", ""))
+        counts = {"made": s.get("made", 0), "sent": s.get("sent", 0), "skipped": s.get("skipped", 0),
+                  "rate": None if r.reached is None else round(r.reached), "tec": status["tec"], "rec": status["rec"]}
+        return self._ended(st, counts, r, t0)
+
     def _ended(self, st, counts, r, t0):
-        failed = r.failed                     # the replayer's or simulator's: a fault, or no OFFLINE
+        failed = r.failed                     # the replayer's, simulator's or flood's: a fault, or no OFFLINE
         why = r.why
         if why and not why.endswith("."):
             why += "."
@@ -683,5 +800,5 @@ class Run:
 
 
 def run(scenario, port, **kw):
-    """Run scenario on the CANPico at port (Run.run). Steps that send or simulate TRANSMIT: BENCH ONLY."""
+    """Run scenario on the CANPico at port (Run.run). Steps that send, simulate or flood TRANSMIT: BENCH ONLY."""
     return Run(scenario, port, **kw).run()

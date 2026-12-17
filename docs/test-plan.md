@@ -164,6 +164,31 @@ poll is written here as the node's firmware does it: `mbe_request_frames()` and
 board and ran the simulator until the run's timeout (2026-12-17, about 300 s of the 420R's
 broadcast on the bench bus).
 
+### The flood (`tests/test_flood.py`, #30)
+
+The flood's program runs under CPython with a stand-in board whose bus takes one frame every
+1/`bus_fps` s from a 32-frame FIFO queue, and only when something acknowledges; each pass of the
+loop costs the stand-in's clock 150 µs, and its transmit events carry the controller's clock, not
+the board's. The viper functions run as plain Python there, so they were also run on the board
+and compared with CPython's results (below). The laptop side and `./flood` run against a fake
+port that sends frames at the set rate up to a bus limit.
+
+| Test | Shows | Requirement |
+|---|---|---|
+| As fast as the bus takes them | The bus never idles: the queue kept fed (16 to 32 frames waiting at every status line), nothing skipped, the rate reached measured from the transmit times; the stand-ins refuse text output and the priority queue | CAP-17 |
+| A set rate, and more than the bus takes | 1,000 a second gives 2,000 frames in 2 s; 5,000 a second on a 3,500 bus: 3,500 reached, the rest skipped | CAP-17 |
+| A new rate | Takes effect at once, with its own status line, the count due restarting | CAP-17 |
+| Bursts | 20 frames queued at once every 50 ms | CAP-17 |
+| The IDs | A range in turn; random IDs within their range; 11- and 29-bit | CAP-17 |
+| Never `0x0CBE1101` | Skipped in a range and by random IDs; the board refuses a flood on it alone, sending nothing, even with the laptop's check bypassed | CAP-12, CAP-17 |
+| The data | Fixed, a counter (from 1, round again after its width or 2³⁰) and random bytes after the leading ones; byte 0 kept; no data at all | CAP-17 |
+| The car guard on the board | The broadcast, the replies, `0x32E` 11- or 29-bit: `OFFLINE ecu` at once, nothing queued after it; without the guard, ignored | CAP-12 |
+| Offline | By itself after 2 s with no line; after Ctrl-C, still offline; nothing acknowledging: nothing sent, the queue full, the rest skipped | CAP-05 |
+| The plan | Every setting checked with a sentence for people: bits, ranges, the request ID, lengths, rates, bursts; descriptions; the bus's limit and a load as a rate; a ramp's rates | CAP-17 |
+| The rate reached | From transmit timestamps, across their wrap; at the last rate set, not averaged over a change | CAP-17 |
+| The laptop side | `Started` with the queue's room, Progress with the rate reached and the load; a ramp's steps, each its own rate reached; a new rate from another thread; the board's `ecu`, `quiet` or `refused` ends it as a fault; nothing acknowledged ends it | CAP-17 |
+| `./flood` | Refuses without `--bench`, opening nothing; bad settings refused before the board is opened; the rate, a load, the most and a ramp reach the board; the car guard on; a fault gives exit status 1 | CAP-12, CAP-17 |
+
 ### Scenarios (`tests/test_scenario.py`, #28)
 
 Scenario files read and run against the fake boards: the recorder's, the replayer's and the
@@ -173,11 +198,12 @@ simulator's.
 |---|---|---|
 | The format | The headings, the steps, frame lines and checks; times as `5 s`, `5s` or `500 ms`; IDs 11- and 29-bit; comments; what transmits and how long it lasts; a step's description | CAP-19 |
 | What isn't read | Each mistake named with its line: no title, no steps, a heading twice or after the steps, an unknown step or count, a check on a wait, a frame outside a send, a bad time, ID, byte or period, a step over an hour, a write on `0x0CBE1101` | CAP-12, CAP-19 |
-| The starter set | All four read; only `node-polling` uses the ECU's IDs; the others' bytes 0 are outside the broadcast's row numbers, so a node can't lock onto them; none sends on `0x0CBE1101` | CAP-19 |
+| The starter set | All five read; only `node-polling` uses the ECU's IDs; the others' bytes 0 are outside the broadcast's row numbers, so a node can't lock onto them, and `flood`'s IDs and ranges stay clear of the ECU's; none sends on `0x0CBE1101` | CAP-19 |
 | Listening steps | The counts (frames, IDs, error events, missed frames, the ECU's frames, by ID, TEC, REC); a failed check fails the scenario and the rest still run; acknowledging uses the acknowledging program | CAP-19 |
 | A send step | 2 s of listening first, then every frame planned, with the board's guard on and a stop after 2 s with nothing acknowledged | CAP-12, CAP-19 |
 | The car guard | The 420R's broadcast or the 620R's `0x32E` heard before a step that transmits stops the run there, with nothing sent | CAP-12 |
 | A simulate step | The simulator's counts; the broadcast off sends only the answers | CAP-15, CAP-19 |
+| A flood step (#30) | Its lines read (`ids`, `data`, `burst`) and every mistake named with its line; the flood's counts with the board's guard on; a load made a rate at the run's bitrate; a rate reached below a check fails it without a fault; the board's `ecu` stops the run | CAP-17, CAP-19 |
 | Wait, Stop and faults | A wait leaves the board offline; Stop, also during the guard or the last step, ends the run with the step under way *stopped*, not failed, and the rest *not run*; no board, or a board that doesn't say `OFFLINE`, is a fault | CAP-05, CAP-19 |
 | The reports | The JSON's fields and the Markdown's sections; steps not run; the version from `git describe`; **never the port's path** | CAP-19 |
 | The command line | `list`, `check` and `run`; a scenario that transmits refused without `--bench` before the board is opened; every file read before anything runs; exit 1 when a check fails; the `./scenario` launcher | CAP-12, CAP-19 |
@@ -237,9 +263,10 @@ close; a file error without stopping the board.
 | The read-request rule (#24) | Single frames of the read form; a first frame and its continuations in sequence; nothing else on `0x0CBE1101` (29-bit); Create refuses the rest | CAP-12 |
 | The connection's replays (#24) | Refused unless connected, armed, after 2 s of listening, with none of the ECU's traffic; run with the guard on the board in normal mode, writes left out, then listening again; the guard's stop gives listen-only, disarmed; 2 s with nothing acknowledged, or the board going quiet, gives offline; *Stop replay* listens again; Stop goes offline, and nothing brings listening back after it | CAP-12, CAP-16 |
 | The connection's simulator (#26) | Refused as a replay is; while it runs, the mode, a replay and a second simulator refused ("Simulating"); the delay and the share changed while it runs; the board's normal-mode status in the header; ending it listens again, still armed; the guard's stop gives listen-only, disarmed; the board going quiet, or 2 s with nothing acknowledged, gives offline; Stop goes offline | CAP-12, CAP-15 |
+| The connection's floods (#30) | Refused as a replay is, and on `0x0CBE1101`; run with the guard on the board in normal mode; while it runs, the mode, a replay, the simulator and a second flood refused ("Flooding"); a new rate reaches the board; a timed flood and a ramp end by themselves and it listens again, still armed; the guard's stop gives listen-only, disarmed; the board going quiet, or 2 s with nothing acknowledged, gives offline; Stop goes offline | CAP-12, CAP-17 |
 | The connection's scenarios (#28) | One that only listens runs unarmed, through *Acknowledging* and *Idle*, never *Transmitting*, and listens again; one that transmits is refused unless armed and after 2 s of listening; while it runs, the mode, a replay, the simulator and another scenario refused ("Running a scenario"); the ECU's traffic before a send ends it listen-only and disarmed, with nothing sent; *Stop scenario* listens again and Stop goes offline; a fault goes offline; a failed check isn't a fault; the report written, or why not | CAP-12, CAP-19 |
 
-### The app (`tests/test_app.py`, #22, #24, #26, #28)
+### The app (`tests/test_app.py`, #22, #24, #26, #28, #30)
 
 The real window under a display, against the fake CANPico. Skipped without GTK 4, libadwaita or
 a display; CI's Fedora 44 job runs them under Xvfb with `CANPICO_APP_TESTS=1`, which makes a skip
@@ -262,12 +289,15 @@ a failure.
 | Simulate (#26) | The car's ID filled in (the 620R's too); Simulate greyed out, not hidden, until armed, and for an ID that isn't one; while it runs, the counts and the values sent, the car and ID greyed out, the share changed live, the mode, Record, Replay and Send greyed out and Ctrl+R refused ("Simulating"); ending it gives *Stopped* and *Listen only*, still armed | CAP-12, CAP-15 |
 | The guard during the simulator (#26) | `OFFLINE ecu` from the board: *Listen only*, disarmed, the reason shown | CAP-12 |
 | Stop during the simulator (#26) | Held values shown (900 rpm); Stop gives *Offline*, disarmed, port closed | CAP-05, CAP-12 |
+| Flood (#30) | The plan described as it's set; `0x0CBE1101` refused, with the reason; an ID that isn't one marked; the last ID greyed out for one ID; Flood greyed out, not hidden, until armed; while it runs, the counts once a second, the rate changed live (and the description with it), Replay and Simulate greyed out and Ctrl+R refused ("Flooding"); *Stop flood* gives *Stopped* and *Listen only*, still armed | CAP-12, CAP-17 |
+| A flood's ramp (#30) | Only the ramp's settings sensitive; its steps listed at its end, a placeholder before; a new run clears them | CAP-17 |
+| The guard and Stop during a flood (#30) | `OFFLINE ecu` from the board: *Listen only*, disarmed, the reason shown; Stop during bursts gives *Offline*, disarmed, port closed | CAP-05, CAP-12 |
 | Scenarios (#28) | The starter set listed, with what each needs and whether it transmits; a file opened from disk; Run greyed out, not hidden, until connected; one that listens runs unarmed, through *Idle*, with each step's result, the checks' values and the report; one that transmits waits for bench mode, and while it runs Simulate, Send and Ctrl+R are refused ("Running a scenario"); a file that can't be read is listed, greyed out, with its line; *Stop scenario* listens again with the rest *Not run*; Stop goes offline; a report folder in the repository refused | CAP-12, CAP-19 |
 
 **The command line unchanged (#22, #24, #26).** The comparison from #20, rerun on #22's branch: all
 41 cases identical to #20's. On #24's: 40 of 41 identical to #22's; `./replay --help` has one more
 sentence, about the read-request rule. On #26's: all 41 identical to #24's, three times, the
-last after the board's timing changes.
+last after the board's timing changes. On #30's: all 41 identical to #28's, twice.
 
 Mutation checks for #22, each of which fails a test: arming not checked; arming kept across
 connections or after the session ends; no 2 s of listening; the ECU's traffic ignored at the
@@ -295,6 +325,19 @@ guard, the guard's stop keeping the arming, acknowledging switchable while it ru
 nothing acknowledging; Simulate working unarmed; changes while it runs going nowhere; recording
 allowed while it runs.
 
+Mutation checks for #30, each of which fails a test: on the board, the request ID not skipped in
+a range or by random IDs, a flood on it alone not refused, the guard ignoring the broadcast or the
+620R's 11-bit ID, no offline by itself or in `finally`, frames queued with no room, frames queued
+counted as sent, a new rate keeping the old count, the status through text output; on the laptop,
+a flood on the request ID allowed, nothing acknowledging unnoticed, the board's `ecu` reported as
+something else, a new rate never sent, the rate reached averaged over the run; `./flood` without
+`--bench` or without the car guard; the app's flood unarmed, without 2 s of listening or without the
+board's guard, other jobs allowed while it runs; Flood working unarmed; *Stop flood* going offline;
+a new rate on the page going nowhere; a flood step not counted as transmitting, without the
+board's guard, or its load taken at 500 kbit/s whatever the bitrate. A first run missed "frames
+queued counted as sent": the test for it never had a transmit event. The test now checks the
+queue is kept fed.
+
 ## On hardware
 
 | Check | How | Pass | Status |
@@ -311,6 +354,7 @@ allowed while it runs.
 | **Replay and Create in the app (#24)** | `./canpico-app` with the CANPico on a caterham-can-node in LISTEN ACK: arm, then Replay of a made-up recording on `0x123` and `0x18FF0001`, *Stop replay*, Stop; Create's frames on those IDs written and sent. Never the ECU's IDs | Sent counts match handed; *Transmitting*, then *Listen only*; offline after Stop; the node's error counters unchanged | **Done** 2026-12-17: armed through the confirmation; Replay of 2,000 frames (500 a second): 2,000 handed over and sent, none skipped or late, 4.1 s, then *Listen only*, still armed; looping, then *Stop replay*: 1,451 handed over and sent, *Listen only*; Create's 450 frames written, then sent, 450 sent; Stop during a loop: *Offline*, disarmed; the board's normal-mode status (TEC 0, REC 0) in the header; the node's bus errors 0 throughout. Not checked: the guard's stop on the board, which needs the ECU's IDs on the bus |
 | **The simulated ECU (#26)** | The CANPico on a caterham-can-node in LISTEN ACK. **A:** the simulator's program from `canpico/simulator.py` for 40 s, its broadcast on `0x18FF0002` with made-up rows whose byte 0 is `0x21`–`0x24` (not row numbers, so the node can't lock onto them and nothing reaches the display), 6-byte frames on `0x123` every 100 ms, memory updates, and the delay and share changed halfway. The timing read from the node's own log (timestamped in its receive interrupt), as statistics. **B:** the app: arm, Simulate on `0x18FF0002` (the same made-up rows), change the delay and share, *Stop simulating*, Simulate again, Stop. Never the ECU's IDs | Rows on time; nothing skipped; *Transmitting*, then *Listen only*; offline after Stop; the node's error counters unchanged and its stream not locked | **Done 2026-12-17** (bench).<br>**A:** 2,368 frames sent in 40.1 s, none skipped, TEC 0 and REC 0, offline at `END`. On the wire, 2,000 broadcast frames (50.06 a second), all in order: within a cycle 10.01 ms apart on average (7.99 to 11.84 ms, standard deviation 0.69 ms), the gap 47.9 to 51.5 ms, each row every 80.00 ms (78.4 to 81.8). The first version was 93 gaps over 12 ms (worst 21 ms): USB on the board took up to 11.4 ms a line and 12.8 ms a status line (timed on the board), so USB now waits for the gap. A probe sending one frame every 10 ms with nothing else in its loop was on time through either queue (standard deviation 0.35 ms).<br>**B:** the board's firmware read; armed through the confirmation; *Transmitting*, the header in normal mode with TEC 0 and REC 0, about 51 broadcast frames a second, the drive's values shown; *Stop simulating*: *Stopped*, *Listen only*, still armed; Stop: *Offline*, disarmed.<br>The node stayed in LISTEN+ACK, its stream unlocked, bus errors 0.<br>**Not done:** answers to read requests on the board (they need the node in POLL, which wasn't asked for); the guard's stop on the board (it needs the ECU's IDs on the bus); the car broadcast on `0x0CBB0001` and `0x32E` (the node would stream it to the display) |
 | **Scenarios (#28)** | The CANPico on a caterham-can-node in LISTEN ACK. **A:** `./scenario run` of the starter set's `quiet-bus`, then `run --bench` of `acknowledged` and `busy-bus`. **B:** the app: `quiet-bus` unarmed; arm, `acknowledged`; run it again and *Stop scenario*; again and Stop. The node's CAN line before and after. Not `node-polling`, which needs the node in POLL and sends on `0x0CBB0001` | All pass; the reports written, without the port; offline at the end; the node's bus errors unchanged and its stream not locked | **Done 2026-12-17** (bench).<br>**A:** all three passed, exit 0, "The CANPico is offline." `quiet-bus`: 0 frames, 0 error events, 0 missed in 10 s. `acknowledged`: 2 s of listening first (0 frames heard), then 1,000 of 1,000 sent, none skipped or late, TEC 0; 0 frames heard afterwards. `busy-bus`: 5,000 of 5,000 sent (400 and 100 a second), none skipped or late, TEC 0; then 0 frames and 0 error events. No report names the port.<br>**B:** `acknowledged` greyed out until armed, `quiet-bus` not; `quiet-bus` passed unarmed (11.1 s); `acknowledged` showed *Transmitting* and passed (1,000 sent, 18.0 s), then *Listen only*, still armed; *Stop scenario* after 237 frames: step 1 *Stopped*, step 2 *Not run*, *Listen only*, still armed; Stop after 233 frames: *Offline*, disarmed.<br>The node stayed in LISTEN+ACK, its stream unlocked, bus errors 0, before and after both |
+| **The flood (#30)** | The CANPico on a caterham-can-node in LISTEN ACK, made-up frames on `0x18FF0001`, `0x18FF0000`–`0x18FF00FF`, `0x100`–`0x1FF` and `0x123`, byte 0 `0x21` (not a row number). **A:** `./flood` at set rates, a load, bursts, the most, a ramp; random IDs and data; with the node's acknowledging off for one run (`can ack off`, then on). **B:** the viper code checked on the board against CPython, listen-only. **C:** `./scenario run --bench scenarios/flood.scenario`. **D:** the app's Flood page. The node's CAN line before and after. Never the ECU's IDs | Rates reached as set up to the CANPico's limit; skipped only past it; TEC 0; offline each time; the node's bus errors unchanged and its stream not locked | **Done 2026-12-17** (bench, 500 kbit/s).<br>**A:** 1,000 a second: 1,000 reached, 0 skipped. 50 %: 1,908 a second, 50 %. Bursts of 32 every 20 ms: 1,604 a second. The most, 29-bit, 8 bytes: about 2,970 a second with zeros or a counter (2,996 with the guard on), 3,119 with random IDs and data, 3,638 with 11-bit random IDs, 7,205 with 11-bit frames of no data: the CANPico leaves about 35 µs between frames itself. In plain MicroPython, a counter reached only 1,300 a second and random IDs and data 1,988: the frames are now made by viper code. A ramp of 1,000 to 4,000 a second: 1,000, 1,999, 2,983 and 2,999 reached, the excess skipped. TEC 0 and REC 0 throughout, offline each time. With the node's acknowledging off: 0 sent, stopped after 6 s with the reason, TEC 128 (error passive), exit status 1. On the first flood after it was turned back on, while the node found the bitrate again, the CANPico's REC reached 135; the next runs started at 0.<br>**B:** every mode's bytes identical on the board and in CPython (ranges with `0x0CBE1101`, 11-bit, counters of 1 to 7 bytes, a counter's wrap at 2³⁰); random IDs within their ranges, never `0x0CBE1101`.<br>**C:** passed: 30,161 sent in 10 s at the most, 1,908 a second at 50 % on 256 random IDs, 8,096 in bursts, TEC and REC 0, then 0 frames heard.<br>**D:** greyed out until armed; 1,000 a second, then 2,500 set while it ran (2,500 reached); *Stop flood*: *Listen only*, still armed; a ramp with its four steps listed; the most for 5 s, 2,994 a second; Stop: *Offline*, disarmed.<br>The node stayed in LISTEN+ACK, its stream unlocked, bus errors 0, no restart. Its receive queue overflowed for 3,953 frames (`dropped` 3,059 to 7,012) during the first floods at the most, not afterwards.<br>**Not done:** the guard's stop on the board (it needs the ECU's IDs on the bus) |
 | **Always offline afterwards (#16)** | `./capture --bench-beacon` into a caterham-can-node, stopped by SIGINT (started with SIGINT ignored, as by a shell's `&`), SIGTERM, SIGHUP and `kill -9`; `kill -9` also during an error flood (`can ack off`), with the CANPico writing all the time to a port nobody reads. The node's frame count shows when the beacon stops. Also `--seconds`, and pulling the USB cable mid-recording | Offline each time, said so, and a later recording starts cleanly. After `kill -9`, the beacon stops within about 2 s. With USB pulled, the board restarts with CAN off | **Done 2026-12-17 in part** (bench). SIGINT, SIGTERM and SIGHUP: each stopped it in 0.26 s with exit status 0 and "The CANPico is offline.", and the node saw no beacon frame after it. `kill -9` on a quiet bus: the beacon had stopped by the node's first reading, 1.6 s after. During the flood: 191 more resends after the reading at 1.6 s, at about 3,200 a second, so it stopped about 1.7 s after. Every next recording started cleanly, and the CANPico answered at the REPL afterwards. `--seconds`: the 330 s POLL run, offline, exit status 0. **Not done:** pulling the USB cable |
 
 Keep the evidence (`can-summary` output, counts, the controller's status) with the
