@@ -8,3 +8,4 @@ rewritten.
 |---|---|---|
 | [0001](0001-canpico-recorder.md) | Record with a CANPico running Canis Labs' MicroPython, through an uploaded recorder, to pcap; listen-only by default | Accepted |
 | [0002](0002-bench-only-replay.md) | Replay recordings through the CANPico as a separate command that only runs with `--bench`, skips rather than waits, and leaves the CANPico offline | Accepted |
+| [0003](0003-gnome-app.md) | A GNOME desktop app (GTK 4, libadwaita) over one core with the command line; transmitting armed per connection, behind a car guard; the ECU simulator moved here; faults only from the controller | Accepted |
