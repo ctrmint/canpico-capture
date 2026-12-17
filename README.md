@@ -19,8 +19,11 @@ make venv                                   # once: a local Python with pyserial
 ./capture -o idle.pcap --seconds 60 --log   # stop after 60 s; also a candump-style .log
 ```
 
-- **While recording,** it shows frames a second, error events and the busiest IDs, once a second.
-- **At the end,** it switches the CANPico off the bus and prints a count per ID.
+- **While recording,** it shows frames a second, error events, frames missed and the busiest IDs, once a second.
+- **At the end,** it switches the CANPico off the bus and prints a count per ID. If the CANPico
+  couldn't keep every frame, it says so, and the places are marked in the recording.
+- **It always leaves the CANPico offline:** on Ctrl-C, SIGTERM or SIGHUP, and by itself 2 s
+  after the laptop side stops, even if that is killed.
 - **`capture`** uses this folder's `.venv` when it exists, so there's nothing to activate.
 
 ## Modes
@@ -63,7 +66,7 @@ CANPico offline, even if it's killed. Details are in [docs/using-it.md](docs/usi
 
 ## Status
 
-- **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap, and reads the pcap back.
+- **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap and lost lines, and reads the pcap back. The code the CANPico runs is tested too, under CPython with a stand-in for the board.
 - **The same CANPico** has replayed recorded traffic into the dash and captured the dash's read requests on the bench, using simpler scripts. `./replay` is those scripts made into a tested command; its own hardware check is in the test plan.
 - **It has recorded a live bus:** on 2026-11-27, a Caterham 420R's bus at the OBD port, listen-only, with Easimap reading. The other hardware checks are listed in the [test plan](docs/test-plan.md).
 - **Changes** are listed in [CHANGELOG.md](CHANGELOG.md).

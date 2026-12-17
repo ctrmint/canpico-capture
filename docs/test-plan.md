@@ -3,22 +3,66 @@
 ## Host tests (`make test`, and CI on every push)
 
 These run `tests/test_capture.py` through a fake CANPico. It behaves like the board:
-silent until the recorder is uploaded, then the recorder's lines, then `OFFLINE` after
-Ctrl-C. The frames are made up. The pcap is read back by a small reader in the test,
-written from the format, not from the code under test.
+silent until the recorder is uploaded, then the recorder's lines, then the last status and
+`OFFLINE` after `END`. The frames are made up, and their records are built in the test from
+the layout checked on the board (docs/architecture.md), with stale bytes past the DLC as the
+board leaves them. The pcap is read back by a small reader in the test, written from the
+format, not from the code under test.
 
 | Test | Shows | Requirement |
 |---|---|---|
-| Every frame is in the pcap as sent | ID, 29-bit flag, remote flag and data of every frame | CAP-01 |
+| Every frame is in the pcap as sent | ID, 29-bit flag, remote flag, DLC and data of every frame; nothing past the DLC; no markers | CAP-01 |
 | Timestamps survive the timer wrapping | In order across a wrap 2 s in, and the right total span | CAP-03 |
-| candump log | One line per frame; 8 or 3 hex digit IDs; `#R` for remote frames | CAP-07 |
-| Summary | Per-ID counts, error events by kind, the privacy reminder | CAP-04, CAP-06 |
-| Listen-only by default, always left offline | The uploaded code is listen-only with no beacon; the recorder is stopped, and the CANPico is switched offline | CAP-02, CAP-05 |
+| candump log | One line per frame; 8 or 3 hex digit IDs; `#R`, or `#R3` with a DLC, for remote frames | CAP-07 |
+| Summary | Per-ID counts, error events by kind (from the details' bits), the board's status, offline, the privacy reminder | CAP-04, CAP-06 |
+| Listen-only by default, always left offline | The uploaded code is listen-only, asks for error events, has no beacon, goes offline in `finally` and after 2 s with no line, and writes through the byte output; `END`, then back to the REPL | CAP-02, CAP-05 |
 | Ack mode | `--mode ack` uploads acknowledge-only | CAP-02 |
 | Bench beacon | Transmits only with `--bench-beacon`, and warns | CAP-02 |
+| Keep-alives | `K` at least every 0.5 s while recording | CAP-05 |
+| An overflow | Counted live and in the summary; one marker, at its time and place, in the pcap and the log | CAP-10 |
+| Only error events lost | Counted, but not called an incomplete recording | CAP-10 |
+| A line lost on the way | Its records counted as missed, from the gap in the numbering; marked before the next line's records | CAP-10 |
+| A damaged line | Counted, and its records missed | CAP-10 |
+| Lines lost at the end | Found from the board's last count | CAP-10 |
+| Unknown records | Counted and left out | CAP-10 |
+| Signals | SIGINT (also arriving ignored, as from a shell's `&`), SIGTERM and SIGHUP each end it with `END`; the lines on their way are kept; it's offline; the handlers are put back; SIGHUP stays ignored under `nohup` | CAP-05 |
+| The board going offline by itself | `OFFLINE quiet`: the reason given, exit status 1 | CAP-05 |
+| The recorder failing on the board | The board's error quoted, exit status 1 | CAP-05 |
+| No answer | No answer to `END`: Ctrl-C, then offline. No answer at all: it says so, exit status 1 | CAP-05 |
+| A lost port | Reported, exit status 1 | CAP-05 |
 
 Mutation checks when the tests were written: losing the 32-bit wrap, and dropping
 the 29-bit flag, each fail a test.
+
+### The recorder's own code (`tests/test_capture_board.py`)
+
+`PICO_CODE`, the MicroPython the board runs, executed under CPython with stand-ins for `rp2`,
+`utime`, `ubinascii` and `uselect`, and a clock the stand-ins move: each pass of the loop costs
+1 ms. Their `recv(as_bytes=True)` hands out at most 13 records a call, as the board does; their
+text output refuses to be used.
+
+| Test | Shows | Requirement |
+|---|---|---|
+| Every record, numbered, then offline | A burst of 400 records: each once, in order, byte for byte; each line numbered from its first record; at `END`, the count and `OFFLINE end`, the controller offline | CAP-01, CAP-10 |
+| Many records a line | A full queue (128) goes in one line | CAP-10 |
+| Error events | Asked for in every mode | CAP-04 |
+| Offline by itself | 2 s after the last line, `OFFLINE quiet` and the controller offline | CAP-05 |
+| Keep-alives | `K` lines hold it online through 6 s | CAP-05 |
+| Ctrl-C or an error | The controller is still left offline: `OFFLINE stopped`, `OFFLINE error` | CAP-05 |
+| Status | About once a second, with the running count | CAP-04, CAP-10 |
+| The bench beacon | Every 10 ms, only with room in the queue; never in listen-only mode | CAP-02 |
+
+For #9 and #16 (2026-12-17), each of these 24 fails a test:
+- on the board: no error events asked for; the text output; no quiet watchdog; no offline step
+  in `finally`; wrong numbering; one `recv` a line; the beacon sent with no room; the wrong
+  reason after Ctrl-C;
+- on the laptop: the remote flag, the 11-bit ID, bytes past the DLC, a remote frame's DLC, the
+  overflow's two counts swapped, no check of the numbering, no check of the last count, no
+  marker in the pcap, the error kinds' bits, the wrap, SIGINT not handled, SIGHUP handled under
+  `nohup`, no keep-alive, no Ctrl-C after an unanswered `END`, the board stopping by itself not
+  a failure, the lines on their way dropped at the stop.
+
+The first four, with only the board tests run, each fail one of those too.
 
 ### Replay (`tests/test_replay.py`)
 
@@ -89,7 +133,8 @@ The first three, with only the board tests run, each fail one of those too.
 | Check | How | Pass | Status |
 |---|---|---|---|
 | **Live recording on the bench** | The CANPico on a bus with the dash, `--bench-beacon`, and the dash polling | The pcap shows the dash's read requests, `0x0CBE1101` only. `mbetool can-summary` reads it | To do |
-| **The car's rate** | Record a second node replaying a car capture at its recorded rate (about 400 frames a second) | Every frame recorded (the counts match the replay), no USB backlog | To do |
+| **The car's rate** | Record a second node replaying a car capture at its recorded rate (about 550 frames a second) | Every frame recorded (the counts match the replay), none missed | To do |
+| **Losses counted and marked (#9)** | `./capture --bench-beacon --log` into a caterham-can-node that isn't acknowledging (`can ack off`), so the beacon frame is never completed and every resend is an error event: a flood of error records | Error events counted; the queue's overflows counted and marked in the pcap and the log; offline at the end | **Done 2026-12-17** (bench). 6.2 s: 17,233 error events recorded, about 3,000 a second; the queue full 41 times, 1,911 error events lost and 0 frames; 41 markers in the pcap (Wireshark: "RX buffer overflow") and comments in the log, which `mbetool` and `./replay` skip; offline |
 | **In the car, listen-only** | The logger project's ADR 0009 stage 1, with Easimap reading | The ECU's broadcast and Easimap's traffic, and no frames from the dash. The CANPico's error counters stay at 0 | **Done in part, 2026-11-27.** At the 420R's OBD port with Easimap reading, it recorded the ECU's broadcast and Easimap's requests and replies, about 550 frames a second, and `mbetool can-summary` read the file. The dash wasn't on the bus, and the error counters weren't noted, so those two points are still to show |
 | **Replay into a device** | `./replay --bench` of a recording into the dash or a CAN node, wired straight to it, with the device acknowledging | The device locks onto the broadcast and shows its values. The summary shows 0 skipped and the CANPico's counters at 0 | To do with `./replay`. **The scratch rig did this on 2026-11-27:** 19,793 frames in 56.8 s and 13,795 in 32.7 s into the dash, with 0 skipped and TEC and REC at 0 |
 | **Replay safety and speed (#10, #11)** | `./replay --bench` into a caterham-can-node wired straight to the CANPico, made-up frames on `0x123` and `0x1ABCDE01` (never the broadcast's ID). The node acknowledging (`can ack on`), or not (`can ack off`) | At any rate: no crash, frames sent or counted, and the CANPico offline at the end. Order kept. Offline whatever stops the laptop side | **Done 2026-12-16** (bench). Acknowledging: 400 and 1,000 frames a second for 15 s, all sent (14,985 of 15,000 at 1,000; 15 late); 1,500 to 3,000 a second, about 1,000 a second sent, the rest late, offline each time. 5,000 frames at 1,000 a second read back from the node's own log: all there, in order, no repeats. Started as with `&` (SIGINT ignored): SIGINT and SIGTERM stopped it in 0.06 s, offline. 5 minutes at 50 a second: 0 skipped, 0 late. Not acknowledging: it stopped itself after 6.5 s with the reason, offline. `kill -9`: the node saw the CANPico's resends end about 2.2 s later (three runs). With the laptop silent and the port open, `OFFLINE quiet` came 2.06 s after the last line |

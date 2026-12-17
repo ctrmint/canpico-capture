@@ -67,6 +67,20 @@ A CAN bus needs **exactly two** 120 ohm terminators, one at each end.
 - in a car: Easimap's interface, or the dash once it acknowledges;
 - if nothing does, the sender resends one frame over and over, and the recording shows that.
 
+- **While recording,** it shows frames a second, error events, frames missed and the busiest IDs.
+- **Missed frames:** frames the CANPico couldn't keep, because its receive queue was full or a
+  line was lost on the way to the laptop, are counted (#9). The summary then says
+  "MISSED: this recording is incomplete", with the counts, and each place is marked in the
+  recording: an RX-overflow error frame in the pcap (Wireshark shows "RX buffer overflow"), a
+  comment line in the log. Up to about 3,000 frames a second get through; the 420R's bus with
+  Easimap reading is about 550.
+- **Error events** are the controller's: its diagnostic flags, as Canis Labs' library reports
+  them. Several usually come together.
+- **Stopping it:** Ctrl-C, `--seconds`, or SIGTERM or SIGHUP, also when it was started in the
+  background. The CANPico goes offline, and the summary says so. If the laptop side dies some
+  other way (`kill -9`, a crash), the CANPico goes offline by itself 2 s later; if the laptop
+  stalls for 2 s, the recording stops with that reason.
+
 ### With the Caterham dash
 
 This follows the logger project's ADR 0009: staged, parked tests.
@@ -140,6 +154,9 @@ python3 <caterham-420r-ecu skill>/scripts/mbetool.py easimap-trace --ec2 <defini
 | 0 frames | No traffic reaches it: check the wiring (above all, a male plug wired as a mirror image: see "Wiring an OBD-II plug") and the ignition. Remember that in listen-only mode something else must acknowledge |
 | One ID repeated thousands of times a second | Nothing acknowledges the sender, so it keeps resending. Add something that acknowledges, or use `--mode ack` |
 | Many error events | A bitrate mismatch (try `--bitrate`), swapped CAN-H and CAN-L, or wrong termination |
+| Thousands of error events a second, each ack, bit1, stuff and bus-off | The CANPico is transmitting (`--bench-beacon`) and nothing acknowledges, so it resends endlessly. Turn acknowledging on in the device |
+| "MISSED: this recording is incomplete" | More traffic than the CANPico can pass over USB (about 3,000 frames a second), or a flood of error events filling its queue: check the error events too. The places are marked in the pcap and the log |
+| "the CANPico went offline by itself" | The laptop side stalled for 2 s, or was suspended. Record again |
 
 ## Private data
 
