@@ -408,6 +408,35 @@ def test_the_beacon_needs_arming(conn):
     assert not conn.armed and conn.lis.arms == [True, False]
 
 
+def test_end_to_end_needs_arming_and_listens_again_without_a_stream(conn):
+    """#38: refused unarmed, as the simulator is; with no stream from a node, the CANPico is never
+    started as the simulator, and the connection listens again, still armed."""
+    from test_endtoend import FakeStream
+    FakeCANPico.records = quiet_records()
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    real_sleep(0.25)
+    job = connection.EndToEndJob(ecu.PROFILE_420R, seconds=2, receiver=FakeStream)
+    with pytest.raises(safety.Refused, match="armed"):
+        conn.end_to_end(job)
+    conn.arm()
+    conn.set_mode("ack")                                       # listening again from now
+    wait_for(lambda: conn.state == "ack")
+    with pytest.raises(safety.Refused, match="Listening first"):
+        conn.end_to_end(job)
+    real_sleep(0.25)
+    FakeStream.quiet = True
+    try:
+        conn.end_to_end(job)
+        wait_for(lambda: any(isinstance(e, connection.EndToEndEnded) for e in conn.lis.events), 10)
+    finally:
+        FakeStream.quiet = False
+    ended = next(e for e in conn.lis.events if isinstance(e, connection.EndToEndEnded))
+    assert ended.run is None and ended.no_stream and "No stream from a node heard" in ended.why
+    wait_for(lambda: conn.state == "ack", 5)                  # back to the mode it was in
+    assert conn.armed and FakeSim.last is None and "transmitting" not in [s for s, _ in conn.lis.states]
+
+
 def test_arming_ends_with_the_connection(conn):
     FakeCANPico.records = quiet_records()
     conn.connect()

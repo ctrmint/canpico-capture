@@ -791,6 +791,52 @@ def test_compare_a_nodes_log(win, tmp_path, monkeypatch):
     assert win.conn is None or not win.conn.connected                    # nothing was connected
 
 
+def test_end_to_end(win):
+    """End to end (#38): Run greyed out until armed and with a multicast group; waiting for the
+    stream, counting, then the result; with no stream, why, and listening again."""
+    from test_endtoend import FakeStream
+    page = win.endtoend_page
+    page.receiver = FakeStream
+    page.seconds.set_value(5)
+    assert not page.button.get_sensitive() and page.button.get_visible()            # offline
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    real_sleep(0.25)
+    spin(timeout=0.1)
+    assert not page.button.get_sensitive() and page.button.get_visible()            # not armed: greyed
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: page.button.get_sensitive())
+    page.group.set_text("10.0.0.1")
+    assert not page.button.get_sensitive()                                          # not a multicast group
+    page.group.set_text("239.10.10.10")
+    assert page.button.get_sensitive()
+    page.toggle()
+    assert spin(lambda: page.running and page.button.get_label() == "Stop run")
+    assert not page.seconds.get_sensitive() and not win.simulate_page.button.get_sensitive()
+    win.activate_action("win.record", None)
+    assert win.last_refusal == "Running end to end"
+    assert spin(lambda: page.state_row.get_title() == "Counting", 5) and win.badge.get_label() == "Transmitting"
+    assert spin(lambda: page.now.labels["Engine speed"].get_label() not in ("–", "0"), 3)
+    assert spin(lambda: not page.running, 10), page.state_row.get_title()
+    assert page.state_row.get_title() == "Every count arrived"
+    labels = {n: lab.get_label() for n, lab in page.result.labels.items()}
+    assert int(labels["Counted"]) >= 50 and labels["Lost"] == "0" and labels["Older after newer"] == "0"
+    assert labels["Sequence gaps"] == "0" and labels["Twice"] == "0"
+    assert float(page.delay.labels["Median"].get_label()) > 0 and page.node_row.get_subtitle().startswith("0.14.1, LISTEN ACK")
+    assert spin(lambda: win.badge.get_label() == "Listen only" and win.conn.armed, 5)   # listening again
+    FakeStream.quiet = True
+    real_sleep(0.25)                                                   # the car guard's listening again
+    spin(timeout=0.1)
+    page.toggle()
+    assert spin(lambda: page.state_row.get_title() == "No stream heard", 10), win.last_refusal
+    assert page.state_row.get_subtitle() == "UDP port 5010"
+    assert page.result.labels["Counted"].get_label() == "–" and page.delay.labels["Median"].get_label() == "–"
+    assert "No stream from a node heard on UDP port 5010" in page.state_row.get_tooltip_text()
+    assert spin(lambda: win.badge.get_label() == "Listen only", 5) and not page.running
+
+
 def test_stop_scenario_and_stop(win, tmp_path):
     page = win.scenarios_page
     page.add_file(a_scenario(tmp_path, "long.scenario", "Title: Long\nlisten 30 s\nlisten 1 s\n"))

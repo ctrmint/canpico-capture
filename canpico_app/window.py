@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from canpico import connection, flood, recorder, replayer, safety, scenario, simulator
+from canpico import connection, endtoend, flood, recorder, replayer, safety, scenario, simulator
 
 from .connect_page import ConnectPage
 from .create_page import CreatePage
@@ -12,6 +12,7 @@ from .record_page import RecordPage
 from .replay_page import ReplayPage
 from .flood_page import FloodPage
 from .compare_page import ComparePage
+from .endtoend_page import EndToEndPage
 from .scenarios_page import ScenariosPage
 from .simulate_page import SimulatePage
 from .watch_page import WatchPage
@@ -97,6 +98,7 @@ class Window(Adw.ApplicationWindow):
         self.flood_page = FloodPage(self)
         self.scenarios_page = ScenariosPage(self)
         self.compare_page = ComparePage(self)
+        self.endtoend_page = EndToEndPage(self)
         self.stack.add_titled_with_icon(self.connect_page, "connect", "Connect", "network-wired-symbolic")
         self.stack.add_titled_with_icon(self.watch_page, "watch", "Watch", "utilities-system-monitor-symbolic")
         self.stack.add_titled_with_icon(self.record_page, "record", "Record", "media-record-symbolic")
@@ -106,6 +108,7 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_titled_with_icon(self.flood_page, "flood", "Flood", "weather-storm-symbolic")
         self.stack.add_titled_with_icon(self.scenarios_page, "scenarios", "Scenarios", "view-list-bullet-symbolic")
         self.stack.add_titled_with_icon(self.compare_page, "compare", "Compare", "view-dual-symbolic")
+        self.stack.add_titled_with_icon(self.endtoend_page, "endtoend", "End to end", "network-wireless-symbolic")
         split = Adw.OverlaySplitView(sidebar=self._sidebar(), content=self.stack, sidebar_width_fraction=0.12,
                                      min_sidebar_width=150, max_sidebar_width=200)
         view.set_content(split)
@@ -130,7 +133,8 @@ class Window(Adw.ApplicationWindow):
                          ("page-simulate", lambda: self.stack.set_visible_child_name("simulate")),
                          ("page-flood", lambda: self.stack.set_visible_child_name("flood")),
                          ("page-scenarios", lambda: self.stack.set_visible_child_name("scenarios")),
-                         ("page-compare", lambda: self.stack.set_visible_child_name("compare"))):
+                         ("page-compare", lambda: self.stack.set_visible_child_name("compare")),
+                         ("page-endtoend", lambda: self.stack.set_visible_child_name("endtoend"))):
             a = Gio.SimpleAction(name=name)
             a.connect("activate", lambda _a, _p, fn=fn: fn())
             self.add_action(a)
@@ -179,6 +183,7 @@ class Window(Adw.ApplicationWindow):
             self.simulate_page.on_offline()
             self.flood_page.on_offline()
             self.scenarios_page.on_offline()
+            self.endtoend_page.on_offline()
         self._update_controls()
 
     def on_event(self, event):
@@ -188,8 +193,9 @@ class Window(Adw.ApplicationWindow):
         self.simulate_page.on_event(event)
         self.flood_page.on_event(event)
         self.scenarios_page.on_event(event)
+        self.endtoend_page.on_event(event)
         if not isinstance(event, (recorder.Progress, replayer.Progress, simulator.Progress, flood.Progress,
-                                  scenario.StepProgress)):
+                                  scenario.StepProgress, endtoend.Live)):
             self._update_controls()
 
     def on_armed(self, armed):
@@ -208,6 +214,7 @@ class Window(Adw.ApplicationWindow):
         self.simulate_page.update(self.conn)
         self.flood_page.update(self.conn)
         self.scenarios_page.update(self.conn)
+        self.endtoend_page.update(self.conn)
 
     def _tick(self):
         snap = None
@@ -267,8 +274,8 @@ class Window(Adw.ApplicationWindow):
             return True
         dialog = Adw.AlertDialog(heading="Arm bench mode?",
                                  body="This connection may then transmit: the bench beacon (0x0CBB0001 "
-                                      "every 10 ms), replays, made-up frames, a simulated ECU, floods and "
-                                      "scenarios. "
+                                      "every 10 ms), replays, made-up frames, a simulated ECU, floods, "
+                                      "scenarios and end-to-end runs. "
                                       "Never on a car.")
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("arm", "Arm")
@@ -312,6 +319,7 @@ class Window(Adw.ApplicationWindow):
                              ("Watch page", "<Alt>2"), ("Record page", "<Alt>3"), ("Replay page", "<Alt>4"),
                              ("Create page", "<Alt>5"), ("Simulate page", "<Alt>6"), ("Flood page", "<Alt>7"),
                              ("Scenarios page", "<Alt>8"), ("Compare page", "<Alt>9"),
+                             ("End to end page", "<Alt>0"),
                              ("Quit", "<Control>q")):
             section.add(Adw.ShortcutsItem(title=title, accelerator=accel))
         dialog.add(section)

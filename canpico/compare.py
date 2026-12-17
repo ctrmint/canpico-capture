@@ -20,14 +20,12 @@ Nothing here transmits, prints or needs GTK.
 """
 from __future__ import annotations
 
-import importlib.util
 import os
 import statistics
-import sys
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
-from pathlib import Path
 
+from . import nodetools
 from .files import Frame, load_frames
 
 TOLERANCE = 0.010          # seconds between a frame and its match, after the alignment
@@ -37,34 +35,13 @@ BINS = 20                  # time bins for the fit, at most
 RARE = 3                   # a key seen at most this often on each side helps find the offset
 SAMPLE = 500               # recording frames used to find the offset when no key is rare
 LISTED = 20                # missing frames kept on each side, to list
-ROOT = Path(__file__).resolve().parents[1]
-
-
-class Unavailable(Exception):
-    """The node's reader isn't there, a file can't be read, or the two have nothing in common."""
-
-
-def node_repo():
-    """caterham-can-node's clone: CATERHAM_CAN_NODE, or beside this one."""
-    return Path(os.environ.get("CATERHAM_CAN_NODE", ROOT.parent / "caterham-can-node"))
+Unavailable = nodetools.Unavailable   # the node's reader isn't there, a file can't be read, or nothing in common
+node_repo = nodetools.repo
 
 
 def node_reader(repo=None):
-    """The node's clog module, loaded from its file (it needs only Python's standard library)."""
-    path = Path(repo or node_repo()) / "tools" / "caterham_logger" / "clog.py"
-    if not path.is_file():
-        raise Unavailable("The node's log reader isn't there: clone caterham-can-node beside this one, "
-                          "or set CATERHAM_CAN_NODE to its folder")
-    name = "canpico_node_clog"
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod                # its dataclasses look themselves up there
-    try:
-        spec.loader.exec_module(mod)
-    except Exception:
-        del sys.modules[name]
-        raise
-    return mod
+    """The node's clog module, loaded from its clone."""
+    return nodetools.load("clog", repo)
 
 
 def load_node_log(path, repo=None):

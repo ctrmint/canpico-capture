@@ -30,6 +30,7 @@ ACCELS = {
     "win.page-flood": ["<Alt>7"],
     "win.page-scenarios": ["<Alt>8"],
     "win.page-compare": ["<Alt>9"],
+    "win.page-endtoend": ["<Alt>0"],
     "window.close": ["<Control>w"],
     "app.quit": ["<Control>q"],
 }
