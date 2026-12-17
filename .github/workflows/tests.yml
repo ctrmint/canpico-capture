@@ -25,7 +25,8 @@ jobs:
     steps:
       - run: >
           dnf -y install --setopt=install_weak_deps=False git python3 python3-pytest python3-pyserial
-          python3-gobject gtk4 libadwaita xorg-x11-server-Xvfb dbus-daemon adwaita-icon-theme
+          python3-gobject python3-cairo gobject-introspection gtk4 libadwaita xorg-x11-server-Xvfb
+          dbus-daemon adwaita-icon-theme
       - uses: actions/checkout@v4
       - name: All the tests, the app's included
         env:
