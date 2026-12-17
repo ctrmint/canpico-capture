@@ -20,11 +20,12 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 | `canpico/files.py` | Frames, and the pcap, pcapng, candump and CSV files |
 | `canpico/recorder.py` | The recorder: its program for the board, the records, `Listening` (the session, whose files can start and stop while it runs) and `record()` (one file from start to end) |
 | `canpico/replayer.py` | The replayer: its program for the board, the timing, and `replay()` |
-| `canpico/ecu.py` | The ECUs' IDs, both cars' broadcast rows (decoded and encoded), ISO-TP, read requests and their replies, and the identify reply's masking |
+| `canpico/ecu.py` | The ECUs' IDs, both cars' broadcast rows (decoded and encoded), ISO-TP, read requests and their replies, the identify reply's masking, and the rule that only read requests go on the request ID |
 | `canpico/monitor.py` | What Watch shows: per ID, the trace, bus load, error events, TEC and REC, decoded values, polls, the broadcast's timing; and what the car guard looks for |
 | `canpico/recording.py` | The app's recording: splitting by size or time, a trigger with the seconds before it, markers |
 | `canpico/safety.py` | Arming per connection, and the car guard |
-| `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, Stop |
+| `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, replays, Stop |
+| `canpico/create.py` | Made-up frames: frames by ID and bytes, a car's broadcast rows with values held or ramped, written as a recording |
 
 - **Sessions report through events.** `record()` and `replay()` give them to a callback, in
   the session's own thread: the recorder's `Started` and `Progress`, the replayer's
@@ -44,7 +45,7 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
   or started. A program that didn't start is stopped, and its port freed. A recording whose
   file can't be written stops the CANPico before saying so.
 
-## The app (`canpico_app/`, #22)
+## The app (`canpico_app/`, #22, #24)
 
 - **The header** always shows the board's state: *Offline*, *Listen only*, *Acknowledging* or
   *Transmitting*, from the session's own start, with TEC, REC and the error state from the
@@ -52,12 +53,27 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 - **Every connection starts listen-only and disarmed.** Switching to acknowledging, or to the
   beacon, restarts the session with the new program: the board goes offline in between.
   Nothing switches while recording.
-- **Transmitting** (in this phase, only the bench beacon) needs bench mode armed for this
+- **Transmitting** (the bench beacon, Replay, and Create's Send) needs bench mode armed for this
   connection, after a confirmation that names what will transmit. Then the car guard: 2 s of
   listening with none of the ECU's traffic (`0x0CBB0001`, `0x0CBE0111`, `0x32E`), and during
-  the run, a stop as soon as any appears (back to listen-only, disarmed) or once 200
-  acknowledge errors say nothing is acknowledging (offline). The guard is a heuristic; arming is
-  the safeguard.
+  the run, a stop as soon as any appears (back to listen-only, disarmed) or once nothing is
+  acknowledging (offline). The guard is a heuristic; arming is the safeguard.
+  - **The beacon** runs in the recorder's session, so the monitor sees the bus: the guard stops
+    it on the ECU's traffic, or after 200 acknowledge errors.
+  - **A replay** runs the replayer, which doesn't pass on what it receives. So the guard runs
+    on the board: the replayer reads its receive queue and goes offline at once
+    (`OFFLINE ecu`) on any of the ECU's frames. It stops after 2 s with nothing
+    acknowledged. When it ends by itself, or with *Stop replay*, the board listens again, in
+    the mode it had, and the 2 s of listening start again before the next run. While it runs,
+    the header's TEC and REC come from the replayer's status lines.
+  - **No ECU writes:** on `0x0CBE1101` (29-bit), only a single frame
+    `07 01 00 00 00 00 <page> <address>` or a first frame of that form followed by its
+    continuations, in sequence, can be sent (`ecu.RequestRule`). Create refuses anything else
+    there; Replay and `./replay` leave it out and count it. There is no override.
+- **Create** makes a car's broadcast (rows 1 to 4 in 10 ms slots of an 80 ms cycle: the
+  420R's, measured; the 620R's timing is inferred), its values held or ramped evenly over the
+  run, and frames by ID and bytes, one or several in turn at a period. It writes them as a
+  pcap with a candump log, or sends them as a replay. Nothing in it transmits by itself.
 - **Always offline at the end:** Stop, closing the window (it waits for `OFFLINE`, at most
   10 s), Ctrl+Q, SIGINT, SIGTERM or SIGHUP, a lost port, or a fault in the worker. If the app
   itself dies, the board goes offline by itself 2 s later.
@@ -145,7 +161,7 @@ REPL, which sets the controller to normal mode and reads lines from USB (#10, #1
 | `K` | Laptop to CANPico | Keep-alive: the laptop is still there |
 | `END` | Laptop to CANPico | Stop |
 | `S <queued> <sent> <skipped> <bad> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. `sent` counts transmit events: frames that went out and were acknowledged. `bad` counts damaged lines |
-| `OFFLINE end` or `OFFLINE quiet` | CANPico to laptop | The controller is offline (its `finally` block, also after Ctrl-C or an error) |
+| `OFFLINE end`, `OFFLINE quiet` or `OFFLINE ecu` | CANPico to laptop | The controller is offline (its `finally` block, also after Ctrl-C or an error). `ecu`: the app's car guard saw the ECU's traffic |
 
 - **Timing is kept on the laptop.** The frames due at each pass, every 2 ms or so, go in
   one `B` line, relative to the first frame and scaled by `--speed`.
@@ -171,6 +187,16 @@ REPL, which sets the controller to normal mode and reads lines from USB (#10, #1
   background, where it arrives ignored (#11).
 - **Nothing acknowledging:** if frames stay queued with none sent for 6 s, the replay stops
   and says so. A CAN node acknowledges only after its bitrate search, which can take about 4 s.
+  The app stops after 2 s (CAP-16): there, the board has been listening before it starts.
+- **The board going offline by itself** (it heard nothing for 2 s, or the car guard) ends the
+  replay at once, as a fault, saying why (#20, #24).
+- **The car guard on the board** (the app only): with `guard`, each pass reads the receive
+  queue as records (`recv(as_bytes=True)`, 19 bytes each) and goes offline on any of the ECU's
+  own frames: `0x0CBB0001` or `0x0CBE0111` as 29-bit, or `0x32E` in either format. A call
+  gives at most 13 records, so it makes up to four calls a pass while they come back full. The
+  CANPico's own frames never come back to it. `./replay` doesn't use it.
+- **Only read requests on `0x0CBE1101`,** as in the app: anything else there is left out
+  before the replay starts, and counted.
 - **Speed:** about 1,000 frames a second at most (bench, 2026-12-16). The board's USB reading
   is the limit: about 60 KB/s, and a line costs about 0.7 ms plus 16 µs a character. The
   first version, one frame per line split with `str.split()` (1.2 ms on the board), managed

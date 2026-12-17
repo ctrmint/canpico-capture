@@ -152,6 +152,9 @@ class RecordPage(Columns):
         if self.current is not None:
             conn.stop_recording()
             return
+        if conn is not None and conn.connected and conn.replaying:
+            self.win.refuse("Replaying")
+            return
         if conn is None or not conn.connected or conn.session is None:
             self.win.refuse("Connect first")
             return
@@ -215,7 +218,8 @@ class RecordPage(Columns):
             self.state_row.set_subtitle(f"{st['frames']} frames, {size_text(st['bytes'])}, {marks}  {name}")
 
     def update(self, conn):
-        on = conn is not None and conn.connected and conn.state in ("listen", "ack", "transmitting")
+        on = (conn is not None and conn.connected and conn.state in ("listen", "ack", "transmitting")
+              and not conn.replaying)
         recording_now = self.current is not None
         self.button.set_label("Stop recording" if recording_now else "Record")
         for c in ("suggested-action", "destructive-action"):

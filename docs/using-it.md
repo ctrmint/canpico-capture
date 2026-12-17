@@ -162,10 +162,18 @@ make venv                                          # sees the system's GTK
 - **Record:** recordings go in Documents/CANPico unless another folder is chosen, never in the
   repository. *Start on* waits for an ID or for a value crossing a level, and keeps the seconds
   before it. Ctrl+M adds a marker with the note.
-- **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection use the
-  bench beacon. Before transmitting, the app listens for 2 s and refuses if the ECU's traffic is
-  there; it stops if the ECU appears. That check can't see a sleeping ECU: **never arm it on a
-  car.**
+- **Replay (bench only):** open a recording, choose the IDs, start, length, speed and loop,
+  then *Replay*. It plays as `./replay` does and stops after 2 s if nothing acknowledges. When
+  it ends, the CANPico listens again.
+- **Create:** a car's broadcast with values held or ramped (*From*, *To*), and frames by ID and
+  bytes; several steps separated by commas go in turn, one every period. *Write recording*
+  saves a pcap and a log; *Send* (bench only) transmits them.
+- **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection
+  transmit: the bench beacon, Replay and Create's *Send*. Before transmitting, the app listens
+  for 2 s and refuses if the ECU's traffic is there; it stops if the ECU appears. That check
+  can't see a sleeping ECU: **never arm it on a car.**
+- **No ECU writes:** on the ECU's request ID `0x0CBE1101`, only read requests are ever sent.
+  Create refuses anything else there; Replay and `./replay` leave it out and count it.
 - **Stop** (Ctrl+.) takes the CANPico offline. Closing the window waits for it.
 
 | Shortcut | Does |
@@ -175,7 +183,7 @@ make venv                                          # sees the system's GTK
 | Ctrl+R | Record or stop recording |
 | Ctrl+M | Add a marker |
 | Ctrl+P | Pause the trace |
-| Alt+1, Alt+2, Alt+3 | Connect, Watch, Record |
+| Alt+1 to Alt+5 | Connect, Watch, Record, Replay, Create |
 | Ctrl+Q | Quit |
 
 ## Troubleshooting
@@ -192,6 +200,8 @@ make venv                                          # sees the system's GTK
 | Thousands of error events a second, each ack, bit1, stuff and bus-off | The CANPico is transmitting (`--bench-beacon`) and nothing acknowledges, so it resends endlessly. Turn acknowledging on in the device |
 | "MISSED: this recording is incomplete" | More traffic than the CANPico can pass over USB (about 3,000 frames a second), or a flood of error events filling its queue: check the error events too. The places are marked in the pcap and the log |
 | "the CANPico went offline by itself" | The laptop side stalled for 2 s, or was suspended. Record again |
+| "Stopped: the ECU's traffic is on the bus" | The car guard saw the ECU's broadcast or replies while transmitting, and went back to listen-only, disarmed. If this is a car, disconnect the CANPico |
+| "frames on 0x0CBE1101 left out" | The recording has frames there that aren't read requests: they're never sent |
 
 ## Private data
 

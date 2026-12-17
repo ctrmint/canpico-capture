@@ -31,10 +31,12 @@ class Board:
     """The CANPico as the replayer sees it. lines: (ms, text) arriving over USB; text '!' is a
     Ctrl-C. room: free slots in the FIFO transmit queue. ack: whether queued frames get sent."""
 
-    def __init__(self, lines, room=32, ack=True, fail_send=False):
+    def __init__(self, lines, room=32, ack=True, fail_send=False, heard=(), guard=False):
         self.now = 0
         self.lines = list(lines)
         self.room, self.ack, self.fail_send = room, ack, fail_send
+        self.heard = list(heard)              # (ms, record): frames from other nodes, as recv(as_bytes=True) gives
+        self.guard, self.recv_calls = guard, 0
         self.modes, self.sent, self.events, self.out = [], [], 0, ""
         board = self
 
@@ -60,6 +62,14 @@ class Board:
             def recv_tx_events(self):
                 n, board.events = board.events, 0
                 return [(0, 0, 0)] * n
+
+            def recv(self, as_bytes=False):
+                assert as_bytes, "the guard reads records, not frame objects"
+                board.recv_calls += 1
+                due = [r for at, r in board.heard if at <= board.now][:13]     # 13 records a call at most
+                for r in due:
+                    board.heard.remove(next(x for x in board.heard if x[1] is r))
+                return b"".join(due)
 
             def __repr__(self):
                 return f"CAN(mode={board.modes[-1][1]})"
@@ -111,7 +121,7 @@ class Board:
             monkeypatch.setitem(sys.modules, name, mod)
         monkeypatch.setattr(sys, "stdin", self.stdin)
         monkeypatch.setattr(sys, "stdout", self.stdout)
-        code = replayer.code("BITRATE_500K_75")
+        code = replayer.code("BITRATE_500K_75", self.guard)
         try:
             exec(compile(code, "<replayer>", "exec"), {"__name__": "replayer"})
         finally:
@@ -201,3 +211,41 @@ def test_status_every_half_second(monkeypatch):
     keep = [(t, "K") for t in range(100, 2001, 100)]
     b = Board(keep + [(2050, "END")]).run(monkeypatch)
     assert 4 <= sum(ln.startswith("S ") for ln in b.out.splitlines()) <= 6
+
+
+def received(cid, ext, kind=1):
+    """A record as recv(as_bytes=True) gives it: type, timestamp, DLC, filter, ID word, data."""
+    word = (1 << 29 | cid) if ext else cid << 18
+    return bytes([kind]) + bytes(4) + bytes([8, 0]) + word.to_bytes(4, "big") + bytes(8)
+
+
+@pytest.mark.parametrize("cid, ext", [(0x0CBB0001, True), (0x0CBE0111, True), (0x32E, False), (0x32E, True)])
+def test_the_guard_goes_offline_on_the_ecus_traffic(monkeypatch, cid, ext):
+    """#24: the app's car guard, on the board: offline at once, before the next line is taken."""
+    b = Board(b_lines(FRAMES) + [(500, "K"), (1000, "K"), (1500, "END")], heard=[(300, received(cid, ext))],
+              guard=True).run(monkeypatch)
+    assert b.out.rstrip().endswith("OFFLINE ecu") and b.modes[-1][1] == "OFFLINE"
+    assert b.now < 520 and len(b.lines) >= 2
+
+
+@pytest.mark.parametrize("cid, ext, kind", [(0x123, False, 1), (0x7DF, False, 1), (0x0CBE1101, True, 1),
+                                            (0x32F, False, 1), (0x0CBB0001, True, 3)])
+def test_the_guard_lets_other_traffic_pass(monkeypatch, cid, ext, kind):
+    """Other IDs, the requests, and error records don't stop it."""
+    b = Board(b_lines(FRAMES) + [(500, "K"), (1000, "END")], heard=[(300, received(cid, ext, kind))],
+              guard=True).run(monkeypatch)
+    assert b.out.rstrip().endswith("OFFLINE end") and b.recv_calls > 0 and len(b.sent) == len(FRAMES)
+
+
+def test_without_the_guard_it_never_reads(monkeypatch):
+    """./replay as before: nothing received is read, so nothing stops it."""
+    b = Board(b_lines(FRAMES) + [(1000, "END")], heard=[(300, received(0x0CBB0001, True))]).run(monkeypatch)
+    assert b.out.rstrip().endswith("OFFLINE end") and b.recv_calls == 0
+
+
+def test_the_guard_reads_past_a_busy_bus(monkeypatch):
+    """recv gives 13 records a call: 30 other frames then the broadcast, all due at once, are read
+    within one pass, before the next line."""
+    heard = [(300, received(0x123 + i, False)) for i in range(30)] + [(300, received(0x0CBB0001, True))]
+    b = Board(b_lines(FRAMES) + [(320, "K"), (1000, "END")], heard=heard, guard=True).run(monkeypatch)
+    assert b.out.rstrip().endswith("OFFLINE ecu") and len(b.lines) == 2

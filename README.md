@@ -36,9 +36,11 @@ make venv                                   # once: a local Python with pyserial
 
 ## The desktop app
 
-`./canpico-app` watches and records a bus in a window, on GNOME (GTK 4 and libadwaita from the
-system's packages). Every connection starts listen-only, and the header always shows whether the
-CANPico is listening, acknowledging or transmitting. Details are in
+`./canpico-app` watches, records and replays a bus in a window, and makes up frames, on GNOME
+(GTK 4 and libadwaita from the system's packages). Every connection starts listen-only, and the
+header always shows whether the CANPico is listening, acknowledging or transmitting. Replaying
+and sending need bench mode, armed for each connection. On the ECU's request ID, only read
+requests are ever sent. Details are in
 [docs/using-it.md](docs/using-it.md#the-desktop-app).
 
 ## Replay (bench only)

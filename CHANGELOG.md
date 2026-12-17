@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Replay and Create in the app (#24, CAP-12, CAP-14, CAP-16):**
+  - **Replay:** a recording, its IDs, start, length, speed and loop, with the counts as it runs.
+    It stops after 2 s with nothing acknowledged, and listens again when it ends.
+  - **Create:** the 420R's or the 620R's broadcast with values held or ramped, and frames by ID
+    and bytes, alone or as a sequence; written as a pcap and log, or sent.
+  - **Transmitting stays deliberate:** both need bench mode and 2 s of listening without the
+    ECU's traffic. While they run, the replayer itself watches for the ECU's frames and goes
+    offline at once (`OFFLINE ecu`): the app goes back to listen-only, disarmed.
+- **No ECU writes, with no override (#24):** on `0x0CBE1101`, only read requests (and their
+  ISO-TP continuations) are sent. `./replay` leaves anything else there out and says how many;
+  Create refuses it.
+- **A replay notices the CANPico going offline by itself** (found in #20) and stops, saying why.
 - **The desktop app's first pages (#22, CAP-11, CAP-12, CAP-13, CAP-21, CAP-22):**
   `./canpico-app`, on GTK 4 and libadwaita.
   - **The header** always shows the board's state (*Offline*, *Listen only*, *Acknowledging*,

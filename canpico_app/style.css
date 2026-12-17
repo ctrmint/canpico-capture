@@ -41,3 +41,10 @@
   padding: 4px 12px;
   min-height: 22px;
 }
+
+.monospace-title .title {
+  font-family: monospace;
+}
+.numeric {
+  font-feature-settings: "tnum";
+}
