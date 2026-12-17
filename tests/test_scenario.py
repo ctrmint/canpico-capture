@@ -398,8 +398,27 @@ def test_steps_not_run_are_in_the_report(fake, quick, tmp_path):
 
 
 def test_the_version_names_the_clone():
+    """The commit when git reads this clone; nothing more, and no failure, when it won't (CI's
+    container runs as another user than the checkout's owner, so git refuses it)."""
+    import subprocess
     v = scenario.version()
-    assert v and "(" in v      # the commit, when run from a clone
+    r = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True)
+    if r.returncode == 0 and r.stdout.strip():
+        assert v.endswith(f"({r.stdout.strip()})")
+    else:
+        assert v and "(" not in v
+
+
+def test_the_version_with_and_without_git(monkeypatch):
+    class Ran:
+        returncode, stdout = 0, "v1.0-19-gcd26643-dirty\n"
+    monkeypatch.setattr(scenario.subprocess, "run", lambda *a, **k: Ran())
+    assert scenario.version().endswith(" (v1.0-19-gcd26643-dirty)")
+
+    def no_git(*a, **k):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(scenario.subprocess, "run", no_git)
+    assert "(" not in scenario.version() and scenario.version()
 
 
 # The command line.
