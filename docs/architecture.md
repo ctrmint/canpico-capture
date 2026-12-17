@@ -69,8 +69,8 @@ describe. The layout comes from Canis Labs' driver source (`canis-can-sdk`,
 **Speed:** about 3,000 records a second at most (bench, 2026-12-17: an error-event flood).
 USB is the limit:
 - The board's text output (`sys.stdout.write`) sends each character in its own USB packet:
-  about 10 to 20 KB/s, 220 frames a second with one text line per frame. That is what lost
-  frames in #9.
+  about 10 to 20 KB/s, 220 frames a second with one text line per frame. That is the likely
+  cause of #9's losses, not confirmed: the old recorder couldn't report where it lost them.
 - Its byte output (`sys.stdout.buffer.write`), which the recorder uses, manages about 110 KB/s,
   and a record takes 38 hex characters.
 - Taking a full queue (128 records) as bytes costs about 3 ms, and hex-encoding it 2 ms.

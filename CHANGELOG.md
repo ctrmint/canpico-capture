@@ -29,7 +29,7 @@
     way to the laptop.
   - **About 3,000 frames a second,** up from about 220: the CANPico sends its records in
     batches through its byte output. Its text output sent each character in its own USB
-    packet, and that is what lost frames in #9.
+    packet; that is the likely cause of #9's losses, not yet confirmed.
   - **Error events are counted:** the CANPico kept none before, because the recorder didn't
     ask for them, so every recording said `errors 0`.
   - **A remote frame keeps its DLC** in the pcap and the log (`#R3`).
