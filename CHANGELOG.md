@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A node's log against a recording (#36, CAP-20):** `./compare` and a **Compare** page match a
+  caterham-can-node log frame by frame against a recording of the same run.
+  - **The node's own reader** reads the log, from its clone beside this one: one copy of the format.
+  - **The two clocks are aligned** (the offset, then the drift, through medians). Frames are
+    matched by ID, format and bytes within a tolerance, and what's left within 2 s is late.
+  - **It reports** the frames missing from either side inside what both cover, and the timing
+    after the alignment. Missing frames' bytes only when asked: a car's are private.
 - **The device's transmit boundary, on the bench (#34, CAP-20):** the hardware counterpart of
   caterham-can-node's `tests/test_can_transmit_boundary.py`.
   - **Everything the CANPico hears from another node is sorted:** frames of read requests in

@@ -1,7 +1,7 @@
 """The core of canpico-capture: the CANPico board session, the recorder and the replayer (#20).
 
-`./capture`, `./replay`, `./simulate`, `./flood`, `./scenario` and the desktop app (#14, ADR 0003) are front
-ends over it. Nothing here
+`./capture`, `./replay`, `./simulate`, `./flood`, `./scenario`, `./compare` and the desktop app (#14,
+ADR 0003) are front ends over it. Nothing here
 prints, exits or needs GTK:
 - a session runs in whichever thread calls it (the app's never runs on its UI thread);
 - it reports through events, given to an on_event callback in that thread;
@@ -25,4 +25,5 @@ faults     faults the controller can make, injected into the simulated ECU (BENC
 boundary   the device's transmit boundary: what it may send in each mode, and what was heard from it
 flood      frames made on the board at a rate, in bursts or as fast as the bus takes them (BENCH ONLY)
 scenario   test scenarios: steps, checks and reports (BENCH ONLY for those that transmit)
+compare    a caterham-can-node log against a recording of the same run, with the node's own reader
 """

@@ -11,6 +11,7 @@ from .create_page import CreatePage
 from .record_page import RecordPage
 from .replay_page import ReplayPage
 from .flood_page import FloodPage
+from .compare_page import ComparePage
 from .scenarios_page import ScenariosPage
 from .simulate_page import SimulatePage
 from .watch_page import WatchPage
@@ -95,6 +96,7 @@ class Window(Adw.ApplicationWindow):
         self.simulate_page = SimulatePage(self)
         self.flood_page = FloodPage(self)
         self.scenarios_page = ScenariosPage(self)
+        self.compare_page = ComparePage(self)
         self.stack.add_titled_with_icon(self.connect_page, "connect", "Connect", "network-wired-symbolic")
         self.stack.add_titled_with_icon(self.watch_page, "watch", "Watch", "utilities-system-monitor-symbolic")
         self.stack.add_titled_with_icon(self.record_page, "record", "Record", "media-record-symbolic")
@@ -103,6 +105,7 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_titled_with_icon(self.simulate_page, "simulate", "Simulate", "system-run-symbolic")
         self.stack.add_titled_with_icon(self.flood_page, "flood", "Flood", "weather-storm-symbolic")
         self.stack.add_titled_with_icon(self.scenarios_page, "scenarios", "Scenarios", "view-list-bullet-symbolic")
+        self.stack.add_titled_with_icon(self.compare_page, "compare", "Compare", "view-dual-symbolic")
         split = Adw.OverlaySplitView(sidebar=self._sidebar(), content=self.stack, sidebar_width_fraction=0.12,
                                      min_sidebar_width=150, max_sidebar_width=200)
         view.set_content(split)
@@ -126,7 +129,8 @@ class Window(Adw.ApplicationWindow):
                          ("page-create", lambda: self.stack.set_visible_child_name("create")),
                          ("page-simulate", lambda: self.stack.set_visible_child_name("simulate")),
                          ("page-flood", lambda: self.stack.set_visible_child_name("flood")),
-                         ("page-scenarios", lambda: self.stack.set_visible_child_name("scenarios"))):
+                         ("page-scenarios", lambda: self.stack.set_visible_child_name("scenarios")),
+                         ("page-compare", lambda: self.stack.set_visible_child_name("compare"))):
             a = Gio.SimpleAction(name=name)
             a.connect("activate", lambda _a, _p, fn=fn: fn())
             self.add_action(a)
@@ -307,7 +311,7 @@ class Window(Adw.ApplicationWindow):
                              ("Pause the trace", "<Control>p"), ("Connect page", "<Alt>1"),
                              ("Watch page", "<Alt>2"), ("Record page", "<Alt>3"), ("Replay page", "<Alt>4"),
                              ("Create page", "<Alt>5"), ("Simulate page", "<Alt>6"), ("Flood page", "<Alt>7"),
-                             ("Scenarios page", "<Alt>8"),
+                             ("Scenarios page", "<Alt>8"), ("Compare page", "<Alt>9"),
                              ("Quit", "<Control>q")):
             section.add(Adw.ShortcutsItem(title=title, accelerator=accel))
         dialog.add(section)

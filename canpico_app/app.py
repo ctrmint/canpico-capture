@@ -29,6 +29,7 @@ ACCELS = {
     "win.page-simulate": ["<Alt>6"],
     "win.page-flood": ["<Alt>7"],
     "win.page-scenarios": ["<Alt>8"],
+    "win.page-compare": ["<Alt>9"],
     "window.close": ["<Control>w"],
     "app.quit": ["<Control>q"],
 }

@@ -8,10 +8,10 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 
 ## The code
 
-`./capture`, `./replay`, `./simulate`, `./flood`, `./scenario` and the desktop app (`./canpico-app`)
-are front ends over one core: the `canpico` package (#20, ADR 0003). The command line's front ends,
-`canpico_capture.py`, `canpico_replay.py`, `canpico_simulate.py`, `canpico_flood.py` and
-`canpico_scenario.py`, hold
+`./capture`, `./replay`, `./simulate`, `./flood`, `./scenario`, `./compare` and the desktop app
+(`./canpico-app`) are front ends over one core: the `canpico` package (#20, ADR 0003). The command
+line's front ends, `canpico_capture.py`, `canpico_replay.py`, `canpico_simulate.py`,
+`canpico_flood.py`, `canpico_scenario.py` and `canpico_compare.py`, hold
 only the options, the printing and the exit status. The app's,
 `canpico_app/`, holds only its window and pages (#22).
 
@@ -33,6 +33,7 @@ only the options, the printing and the exit status. The app's,
 | `canpico/boundary.py` | The device's transmit boundary (CAP-20): what a node may send in each mode, the board's sorting of what it hears (shared by the simulator, the replayer and the flood) and the laptop's, and the marked frames |
 | `canpico/flood.py` | The flood: its program for the board, the plan (IDs, data, pace) and its checks, the rate reached from the board's transmit times, and `flood()` |
 | `canpico/scenario.py` | Test scenarios: the format, the runner (each step through the recorder, the replayer, the simulator or the flood), the checks and the reports |
+| `canpico/compare.py` | A caterham-can-node log against a recording (CAP-20): the node's own reader, loaded from its clone; the clocks' alignment; matching, late and missing frames; the timing |
 
 - **Sessions report through events.** `record()`, `replay()`, `simulate()`, `flood()` and a
   scenario's `run()` give them to a callback, in the session's own thread: the recorder's `Started`
@@ -102,6 +103,8 @@ only the options, the printing and the exit status. The app's,
 - **Scenarios** run one at a time, from the starter set or a file, until they end or *Stop
   scenario*; each step shows its state and checks as they come, and the report goes in
   `reports` beside the recordings. One that only listens needs no arming.
+- **Compare** runs `compare.compare_files` in a thread of its own, not the board's worker: it
+  never touches the CANPico, and works offline.
 - **Always offline at the end:** Stop, closing the window (it waits for `OFFLINE`, at most
   10 s), Ctrl+Q, SIGINT, SIGTERM or SIGHUP, a lost port, or a fault in the worker. If the app
   itself dies, the board goes offline by itself 2 s later.
@@ -383,6 +386,24 @@ The format, the steps, the checks and the reports are in [scenarios.md](scenario
   again in the mode it had (or stays offline after a fault or Stop). The reports are written by
   the worker; a folder that can't be written is reported, and the run still counts.
 - **Reports** never include the port's path, which carries the board's serial number.
+
+## A node's log against a recording (`canpico/compare.py`, under `./compare`; CAP-20, #36)
+
+- **The node's own reader:** `tools/caterham_logger/clog.py` from caterham-can-node's clone (beside
+  this one, or `CATERHAM_CAN_NODE`), loaded from its file with `importlib`: it needs only Python's
+  standard library. Nothing of the format is copied here. Error frames are left out.
+- **The offset:** the most common difference, to the millisecond, between the two sides' times
+  for frames that appear at most 3 times on each side (ID, format, remote, bytes). With fewer than
+  3 of those, a sample of 500 of the recording's frames.
+- **The drift:** frames matched within 50 ms of that offset, sorted by time, in up to 20 bins; a
+  line by least squares through each bin's median time and median difference. Medians, not
+  means: delays have a tail on one side only (bench: −1.9 to +13.9 ms around the median). Under
+  a second of span, the offset alone.
+- **Matching:** each recording frame, in time order, takes the earliest frame of the node's with
+  the same key within the tolerance of its aligned time (10 ms by default). What's left on each
+  side is paired the same way within 2 s: late. The rest, inside the span both logs cover, is
+  missing; outside it, counted apart. The first 20 missing on each side are kept to list.
+- **Speed:** about 2 s for a 10 MB log (317,000 frames) against 3,000 frames.
 
 ## Timestamps
 

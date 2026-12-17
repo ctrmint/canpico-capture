@@ -97,6 +97,17 @@ on what each counts, and a Markdown and a JSON report of every run. Made-up data
 transmits needs `--bench` (or bench mode in the app). Details are in
 [docs/scenarios.md](docs/scenarios.md).
 
+## A node's log against a recording
+
+```bash
+./compare node-logs/node-….clog run.pcap
+```
+
+It matches a caterham-can-node log frame by frame against a recording of the same run. It says the
+frames missing from either side and the timing differences, after aligning the two clocks. It uses
+the node's own log reader, from its clone beside this one, and sends nothing. Details are in
+[docs/using-it.md](docs/using-it.md#a-nodes-log-against-a-recording).
+
 `--bitrate` takes 125000, 250000, 500000 (the default) or 1000000.
 
 ## Private data
