@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The desktop app is decided (#14, #18):** ADR 0003, and its requirements CAP-11 to CAP-20.
 - **`./replay` (bench only):** plays a recording back through the CANPico at its recorded
   timing, into a dash or a CAN node on the bench (#7, CAP-08, CAP-09, ADR 0002).
   - Reads pcap, pcapng, `candump -L` logs and `mbetool can-dump` CSV.
