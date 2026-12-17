@@ -328,10 +328,12 @@ def test_only_error_events_lost_isnt_called_incomplete(tmp_path, fake, capsys):
     recs = records()
     recs.insert(100, overflow_record(1_000_500, 0, 40))
     FakeCANPico.records = recs
-    run(tmp_path)
+    run(tmp_path, "--log")
     out = capsys.readouterr().out
     assert "MISSED" not in out and "0 frames and 40 error events lost" in out
     assert len(frames_in(tmp_path / "rec.pcap")) == len(FRAMES)
+    assert marks_in(tmp_path / "rec.pcap") == [], "no frame was lost, so nothing to mark"
+    assert "missed" not in (tmp_path / "rec.log").read_text()
 
 
 def test_a_line_lost_on_the_way_is_counted_and_marked(tmp_path, fake, capsys):

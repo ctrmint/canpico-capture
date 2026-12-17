@@ -236,7 +236,8 @@ class Recorder:
             self.overflows += 1
             self.missed_frames += frames
             self.missed_errors += errors
-            self.mark(t, f"{frames} frames and {errors} error events: the CANPico's receive queue was full")
+            if frames:                   # error events aren't in the recording: no gap to mark
+                self.mark(t, f"{frames} frames and {errors} error events: the CANPico's receive queue was full")
         else:
             self.unknown += 1
 

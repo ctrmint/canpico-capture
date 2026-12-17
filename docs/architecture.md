@@ -138,9 +138,11 @@ REPL, which sets the controller to normal mode and reads lines from USB (#10, #1
 
 - **Error events** aren't written to the pcap. They're counted and reported.
 - **A remote frame** keeps its DLC in the length byte, with no data.
-- **A loss is marked** with a SocketCAN error frame where it happened: ID word `0x20000004`
-  (error flag, controller problem), length 8, data `00 01 00 00 00 00 00 00` (RX overflow).
-  Wireshark shows it as "RX buffer overflow"; `mbetool` and `./replay` skip error frames.
+- **A place where frames may be missing is marked** with a SocketCAN error frame:
+  ID word `0x20000004` (error flag, controller problem), length 8, data
+  `00 01 00 00 00 00 00 00` (RX overflow). Wireshark shows it as "RX buffer overflow";
+  `mbetool` and `./replay` skip error frames. An overflow that lost only error events isn't
+  marked: they aren't in the recording, so nothing is missing from it.
 
 ## The candump log (`--log`)
 
