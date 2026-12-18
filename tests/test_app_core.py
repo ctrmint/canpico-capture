@@ -8,6 +8,7 @@ becomes test_replay.py's replayer when that program is uploaded.
 import struct
 import sys
 import time
+import types
 from pathlib import Path
 from time import sleep as real_sleep  # the fake's fixture makes time.sleep a no-op
 
@@ -278,6 +279,35 @@ def test_the_session_records_while_it_runs_and_marks(tmp_path, fake):
     assert any(isinstance(e, recorder.RecordingFailed) for e in events)
 
 
+def test_the_session_is_recording_from_the_moment_it_is_asked(tmp_path, fake):
+    """recording is set as soon as record_to() returns, before the loop has opened it, and stays set
+    until the loop has closed it: nothing may switch the session in between (#42)."""
+    events = []
+    s = recorder.Listening("fake", on_event=events.append)
+    loop = types.SimpleNamespace(out=None)              # what run() hands the requests: rec.out
+    first = recording.Recording(str(tmp_path / "a.pcap"))
+    assert s.recording is None
+    s.record_to(first)
+    assert s.recording is first and not events          # asked for: the loop hasn't run yet
+    s._apply_requests(loop)
+    assert s.recording is first and loop.out is first and isinstance(events[-1], recorder.RecordingStarted)
+    s.stop_recording()
+    assert s.recording is first                         # still writing until the loop closes it
+    s._apply_requests(loop)
+    assert s.recording is None and first.closed and loop.out is None
+    bad = recording.Recording(str(tmp_path / "x" / "y.pcap"))
+    bad.base = "/proc/no/such/folder/y"
+    s.record_to(bad)
+    assert s.recording is bad
+    s._apply_requests(loop)
+    assert s.recording is None and isinstance(events[-1], recorder.RecordingFailed)
+    never = recording.Recording(str(tmp_path / "never.pcap"))
+    s.stop.request("Stopped")
+    s.record_to(never)
+    s.run(seconds=1)                                    # stopped before the loop got to it
+    assert s.recording is None and not never.closed
+
+
 def test_a_halt_ends_the_session_offline(tmp_path, fake):
     r = recorder.Listening("fake", halt=lambda: "Stopped: because.").run(seconds=2)
     assert r.reason == "Stopped: because." and r.failed and r.offline
@@ -506,6 +536,8 @@ def test_no_switching_while_recording(conn, tmp_path):
     conn.connect()
     wait_for(lambda: conn.state == "listen")
     conn.record_to(recording.Recording(str(tmp_path / "r.pcap")))
+    with pytest.raises(safety.Refused, match="Recording"):      # at once, before the loop has opened it
+        conn.set_mode("ack")
     wait_for(lambda: any(isinstance(e, recorder.RecordingStarted) for e in conn.lis.events))
     with pytest.raises(safety.Refused, match="Recording"):
         conn.set_mode("ack")

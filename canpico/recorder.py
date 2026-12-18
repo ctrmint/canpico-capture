@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import os
 import queue
+import threading
 import time
 from dataclasses import dataclass
 
@@ -312,7 +313,8 @@ class Listening:
     given, is checked at every pass and stops the session with its reason (the car guard).
 
     record_to(), stop_recording() and mark() may be called from any thread while run() runs in
-    another: the session's loop applies them."""
+    another: the session's loop applies them. recording is set from the moment record_to() returns
+    until the loop has closed it, so nothing switches the session in between."""
 
     def __init__(self, port, *, bitrate=500000, mode="listen", beacon=False, stop=None, on_event=None,
                  monitor=None, halt=None):
@@ -322,12 +324,23 @@ class Listening:
         self.monitor, self.halt = monitor, halt
         self.ctl_mode = "NORMAL" if beacon else MODES[mode]
         self.recorder = None
-        self.recording = None
+        self._out = None                    # the recording the loop writes to
+        self._wanted = None                 # asked for by record_to(), not opened by the loop yet
+        self._lock = threading.Lock()
         self._requests = queue.SimpleQueue()
+
+    @property
+    def recording(self):
+        """The recording being written, or the one record_to() asked for that the loop hasn't
+        opened yet; None when neither."""
+        with self._lock:
+            return self._out if self._out is not None else self._wanted
 
     def record_to(self, recording):
         """Start writing to recording (a canpico.recording.Recording), closing any other."""
-        self._requests.put(("record", recording))
+        with self._lock:
+            self._wanted = recording
+            self._requests.put(("record", recording))
 
     def stop_recording(self):
         self._requests.put(("stop", None))
@@ -342,21 +355,33 @@ class Listening:
                 what, arg = self._requests.get_nowait()
             except queue.Empty:
                 return
-            if what in ("record", "stop") and self.recording is not None:
+            if what in ("record", "stop") and self._out is not None:
                 self._close_recording(rec)
             if what == "record":
                 try:
                     arg.open()
                 except OSError as e:
+                    self._opened(arg, None)
                     self.emit(RecordingFailed(str(e)))
                     continue
-                self.recording = rec.out = arg
+                self._opened(arg, arg)
+                rec.out = arg
                 self.emit(RecordingStarted(arg))
-            elif what == "mark" and self.recording is not None:
-                self.recording.marker(time.time(), arg)
+            elif what == "mark" and self._out is not None:
+                self._out.marker(time.time(), arg)
+
+    def _opened(self, asked, out):
+        """The loop has dealt with record_to(asked): out is what it now writes to (None if asked
+        couldn't be opened). A later record_to() stays wanted."""
+        with self._lock:
+            self._out = out
+            if self._wanted is asked:
+                self._wanted = None
 
     def _close_recording(self, rec):
-        recording, self.recording, rec.out = self.recording, None, None
+        with self._lock:
+            recording, self._out = self._out, None
+        rec.out = None
         recording.close()
         self.emit(RecordingStopped(recording))
 
@@ -365,6 +390,13 @@ class Listening:
         stops; with pcap_path, into that file (and with log=True a candump log beside it) from
         start to end. Raises BoardError if the CANPico can't be opened or started, and OSError if
         pcap_path can't be written (the board stopped first)."""
+        try:
+            return self._run(seconds, pcap_path, log)
+        finally:
+            with self._lock:
+                self._wanted = None         # asked for, but the loop never got to it
+
+    def _run(self, seconds, pcap_path, log):
         stop, emit = self.stop, self.emit
         board = Board(self.port)
         words, rest = board.start(code(PROFILES[self.bitrate], self.ctl_mode, self.beacon), "recorder")
@@ -429,7 +461,7 @@ class Listening:
                         pcap.close()
                     if logf:
                         logf.close()
-                    if self.recording is not None:
+                    if self._out is not None:
                         self._close_recording(rec)
         if went_offline == "quiet":
             reason = (f"Stopped: the CANPico went offline by itself: it heard nothing from the laptop for "

@@ -302,10 +302,10 @@ close; a file error without stopping the board.
 | The monitor | Count, rate, period, jitter and changed bytes per ID; frames a second and bus load; the broadcast's decoded values and each row's period, with late rows; the status line's TEC, REC and error state; the likely cause of error events | CAP-13 |
 | The monitor hears the recorder | Every frame, error event and status line of a session reaches it | CAP-13 |
 | The app's recording | Split by size and by time (numbered files, with the log); a trigger on an ID or a value crossing a level, rising or falling, keeping the seconds before it; markers in a file beside it and in the log | CAP-22 |
-| Recording while listening | A session's file starts, takes markers and stops while it runs; a file that can't be written is reported and the session goes on | CAP-22 |
+| Recording while listening | A session's file starts, takes markers and stops while it runs; a file that can't be written is reported and the session goes on; it counts as recording from the moment it's asked for until the loop has closed it (#42) | CAP-22, CAP-12 |
 | Arming | For one connection only; never kept; refused when not connected | CAP-12 |
 | The car guard | 2 s of listening first; refused with the ECU's traffic in the last 2 s; a run stopped as soon as any appears, or after 200 acknowledge errors | CAP-12 |
-| The connection | Listen-only at every connection; acknowledging restarts the session; the beacon only when armed and guarded; the guard's stop goes back to listen-only, disarmed, even from acknowledging; nothing acknowledging, a lost port, a port it may not open, or a fault in the worker all end offline and disarmed; closing waits for offline; no switching while recording | CAP-05, CAP-12, CAP-21 |
+| The connection | Listen-only at every connection; acknowledging restarts the session; the beacon only when armed and guarded; the guard's stop goes back to listen-only, disarmed, even from acknowledging; nothing acknowledging, a lost port, a port it may not open, or a fault in the worker all end offline and disarmed; closing waits for offline; no switching while recording, even before the loop has opened the file (#42) | CAP-05, CAP-12, CAP-21 |
 | The boards | Found by their `/dev/serial/by-id` paths; the firmware's banner; the dialout advice when access is refused; the port opened locked | CAP-21 |
 | Create (#24) | IDs and bytes as people type them; frames at a period, and a sequence in turn; the 420R's rows 10 ms apart in an 80 ms cycle, values held and ramped; frames in time order; a written pcap and log read back exactly | CAP-14 |
 | The read-request rule (#24) | Single frames of the read form; a first frame and its continuations in sequence; nothing else on `0x0CBE1101` (29-bit); Create refuses the rest | CAP-12 |
@@ -329,7 +329,7 @@ a failure.
 | Bench mode | The switch asks first, naming `0x0CBB0001` and "Never on a car"; Cancel leaves it disarmed; then the beacon shows *Transmitting*; a new connection is disarmed | CAP-12 |
 | The car guard | The beacon refused on a bus with the broadcast; a beacon stopped when the ECU appears, back to *Listen only* and disarmed | CAP-12 |
 | Closing, and a lost port | Closing waits for offline; a lost port shows *Offline* and why, disarmed | CAP-05 |
-| Recording | A pcap, log and marker file; no mode switch while recording; the counts per ID afterwards; a trigger that waits, then records; a folder in the repository refused | CAP-06, CAP-22 |
+| Recording | A pcap, log and marker file; no mode switch from the moment Record is pressed (#42); the counts per ID afterwards; a trigger that waits, then records; a folder in the repository refused | CAP-06, CAP-22 |
 | Signals | SIGTERM, SIGINT and SIGHUP close the app with the CANPico offline, exit status 0 | CAP-05 |
 | Replay (#24) | A recording's frames and IDs; Replay greyed out, not hidden, until armed; *Transmitting*, then *Done* and *Listen only*, still armed; the counts, with the write left out; only the chosen IDs sent | CAP-12, CAP-16 |
 | Stop during a replay (#24) | The mode, the beacon and Record greyed out while it runs; Stop gives *Offline*, disarmed, port closed | CAP-05, CAP-12 |

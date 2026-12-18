@@ -167,7 +167,7 @@ class RecordPage(Columns):
             self.win.refuse(e)
             return
         self.current = rec
-        self.update(conn)
+        self.win._update_controls()           # every page: no switching from now on, not from RecordingStarted
 
     def mark(self):
         if self.current is None:
