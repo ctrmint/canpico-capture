@@ -136,6 +136,34 @@ And for #10 and #11 (2026-12-16), each of these 15 fails a test:
 
 The first three, with only the board tests run, each fail one of those too.
 
+### The simulated ECU (`tests/test_simulator.py`, #26)
+
+The simulator's program runs under the replayer's stand-ins for the board (above); the laptop
+side and `./simulate` run against a fake port that keeps what it's sent. The node's side of a
+poll is written here as the node's firmware does it: `mbe_request_frames()` and
+`isotp_rx_feed()`.
+
+| Test | Shows | Requirement |
+|---|---|---|
+| The node's variables | `VARS` is the node's `MBE_9A4_VARS` in `mbe_poll.c`: names, pages, addresses, sizes and scales. Skipped when the node's clone isn't beside this one (`CATERHAM_CAN_NODE` names another place) | CAP-15 |
+| Answered as the node expects | Through the made-up drive, every page's request as the node frames it, reassembled on the board, answered, and reassembled as the node does: every variable within a step of its value, raw bytes exact | CAP-15 |
+| Not a read request | Another service, a nonzero header byte or no address: no answer | CAP-15 |
+| The broadcast's timing | Rows 1 to 4 in order, 10 ms apart, then the 50 ms gap: 50 frames a second, 29-bit; the garbage collected once a cycle, in the gap | CAP-15 |
+| Slots on time while USB is slow | Reading a line costing the board 5 ms and writing one 12 ms (the stand-ins charge their clock), with bursts of lines: every row 10 or 11 ms after the last, the gap 49 to 51 ms; the lines and the status lines still get through | CAP-15 |
+| The 620R and a bench ID | The 620R's rows on `0x32E`; another ID when asked, and nothing on `0x0CBB0001` | CAP-15 |
+| Answers on the board | A request answered at once, its bytes exact, and the gap between its frames measured; with a delay, 25 ms later; with 30 % unanswered, 3 of 10 left unanswered | CAP-15 |
+| The car guard on the board | The broadcast or the replies (29-bit) or `0x32E` (11-bit) from elsewhere: `OFFLINE ecu` at once; found past 30 other frames within one pass | CAP-12, CAP-15 |
+| Offline | By itself after 2 s with no line; after `END`; after Ctrl-C, still offline | CAP-15 |
+| One frame now | A `T` line's frame sent as given, in the gap | CAP-15 |
+| The laptop side | The rows and the memory sent, then `END`, offline, port closed; the delay and the share changed while it runs; one-off frames; the board going offline (`ecu`, `quiet`) ends it at once as a fault, with the reason; nothing acknowledged ends it; a stop from another thread | CAP-15 |
+| `./simulate` | Refuses without `--bench`, opening nothing; the car, the delay, the share and the ID reach the board; the 620R is labelled inferred; a fault gives exit status 1 | CAP-15 |
+| No real ports (#26) | Without a fake, no CANPico is found and no port opens: `tests/conftest.py`'s `no_real_ports`, for every test | TEST-01 |
+
+`no_real_ports` was added after a mutation run reached the real CANPico on the bench: with
+`./simulate`'s `--bench` check mutated away, that test, which had no fake port then, found the
+board and ran the simulator until the run's timeout (2026-12-17, about 300 s of the 420R's
+broadcast on the bench bus).
+
 ### The core on its own (`tests/test_core.py`, #20)
 
 The core as the app will use it, through the same fake boards: events instead of printing, a
@@ -181,8 +209,9 @@ close; a file error without stopping the board.
 | Create (#24) | IDs and bytes as people type them; frames at a period, and a sequence in turn; the 420R's rows 10 ms apart in an 80 ms cycle, values held and ramped; frames in time order; a written pcap and log read back exactly | CAP-14 |
 | The read-request rule (#24) | Single frames of the read form; a first frame and its continuations in sequence; nothing else on `0x0CBE1101` (29-bit); Create refuses the rest | CAP-12 |
 | The connection's replays (#24) | Refused unless connected, armed, after 2 s of listening, with none of the ECU's traffic; run with the guard on the board in normal mode, writes left out, then listening again; the guard's stop gives listen-only, disarmed; 2 s with nothing acknowledged, or the board going quiet, gives offline; *Stop replay* listens again; Stop goes offline, and nothing brings listening back after it | CAP-12, CAP-16 |
+| The connection's simulator (#26) | Refused as a replay is; while it runs, the mode, a replay and a second simulator refused ("Simulating"); the delay and the share changed while it runs; the board's normal-mode status in the header; ending it listens again, still armed; the guard's stop gives listen-only, disarmed; the board going quiet, or 2 s with nothing acknowledged, gives offline; Stop goes offline | CAP-12, CAP-15 |
 
-### The app (`tests/test_app.py`, #22, #24)
+### The app (`tests/test_app.py`, #22, #24, #26)
 
 The real window under a display, against the fake CANPico. Skipped without GTK 4, libadwaita or
 a display; CI's Fedora 44 job runs them under Xvfb with `CANPICO_APP_TESTS=1`, which makes a skip
@@ -202,10 +231,14 @@ a failure.
 | Stop during a replay (#24) | The mode, the beacon and Record greyed out while it runs; Stop gives *Offline*, disarmed, port closed | CAP-05, CAP-12 |
 | The guard during a replay (#24) | `OFFLINE ecu` from the board: *Listen only*, disarmed, the reason shown | CAP-12 |
 | Create (#24) | The 420R's broadcast with a ramp and a sequence written as a pcap and log that read back; a write on `0x0CBE1101` refused; Send greyed out, not hidden, until armed, then the frames sent | CAP-12, CAP-14 |
+| Simulate (#26) | The car's ID filled in (the 620R's too); Simulate greyed out, not hidden, until armed, and for an ID that isn't one; while it runs, the counts and the values sent, the car and ID greyed out, the share changed live, the mode, Record, Replay and Send greyed out and Ctrl+R refused ("Simulating"); ending it gives *Stopped* and *Listen only*, still armed | CAP-12, CAP-15 |
+| The guard during the simulator (#26) | `OFFLINE ecu` from the board: *Listen only*, disarmed, the reason shown | CAP-12 |
+| Stop during the simulator (#26) | Held values shown (900 rpm); Stop gives *Offline*, disarmed, port closed | CAP-05, CAP-12 |
 
-**The command line unchanged (#22, #24).** The comparison from #20, rerun on #22's branch: all 41
-cases identical to #20's. On #24's: 40 of 41 identical to #22's; `./replay --help` has one more
-sentence, about the read-request rule.
+**The command line unchanged (#22, #24, #26).** The comparison from #20, rerun on #22's branch: all
+41 cases identical to #20's. On #24's: 40 of 41 identical to #22's; `./replay --help` has one more
+sentence, about the read-request rule. On #26's: all 41 identical to #24's, three times, the
+last after the board's timing changes.
 
 Mutation checks for #22, each of which fails a test: arming not checked; arming kept across
 connections or after the session ends; no 2 s of listening; the ECU's traffic ignored at the
@@ -223,6 +256,16 @@ arming; nothing acknowledging a replay ignored, or given 6 s rather than 2; the 
 offline mid-replay ignored; listening coming back after Stop; Replay or Send working unarmed;
 the beacon left on while replaying.
 
+Mutation checks for #26, each of which fails a test: on the board, slots every 5 ms, no 50 ms
+gap, lines read or the status written with a row due, the guard ignoring the broadcast or the 620R's 11-bit ID or reading once a pass, the delay
+ignored, one answer too many, no offline by itself or in `finally`, a write answered; values
+big-endian; a variable moved from the node's address; nothing acknowledging unnoticed; the
+board's `ecu` reported as something else; the settings never reaching the board; `./simulate`
+without `--bench`, or ignoring `--broadcast-id`; the app's simulator without arming or the car
+guard, the guard's stop keeping the arming, acknowledging switchable while it runs, no stop for
+nothing acknowledging; Simulate working unarmed; changes while it runs going nowhere; recording
+allowed while it runs.
+
 ## On hardware
 
 | Check | How | Pass | Status |
@@ -237,6 +280,7 @@ the beacon left on while replaying.
 | **The core (#20)** | The new `./capture` and `./replay` with the CANPico on a caterham-can-node in LISTEN ACK, made-up frames on `0x123` and `0x18FF0001` (never the ECU's IDs) | The same results as before the core | **Done 2026-12-17** (bench). Recording listen-only, 5 s on a quiet bus: 0 frames, offline, exit 0. Replay of 600 frames at 100 a second: all sent; while the node was still finding the bitrate, 311 skipped and 289 sent, as before. 4,000 frames at 800 a second: all sent in 5.1 s, none late or skipped. A looping replay started from a background shell (SIGINT ignored): SIGINT stopped it in 0.4 s, 15,181 of 15,181 sent, offline. A recording stopped by SIGTERM: 0.31 s, offline, exit 0. Not checked: a recording with traffic on the bus |
 | **The app (#22)** | `./canpico-app` with the CANPico on a caterham-can-node in LISTEN ACK: the board's firmware, connect, Watch, a recording with a marker and a log, Acknowledge and back, close. The beacon left off | The header follows the board; files written; offline at the end; the node unchanged | **Done 2026-12-17** (bench, under a headless display). Firmware read as "MicroPython v1.16-canpico"; *Listen only* with TEC 0 and REC 0 from the board's status; a 4 s recording with its log and marker file; *Acknowledging* (the board's status said `ACK_ONLY`), then *Listen only* again; closing: "Closed.", the CANPico offline. The node stayed listening in LISTEN+ACK with 0 bus errors. **Not checked:** traffic on the bus (the bench bus was quiet), the beacon, the car guard with a real ECU, a real display and phone sizes |
 | **Replay and Create in the app (#24)** | `./canpico-app` with the CANPico on a caterham-can-node in LISTEN ACK: arm, then Replay of a made-up recording on `0x123` and `0x18FF0001`, *Stop replay*, Stop; Create's frames on those IDs written and sent. Never the ECU's IDs | Sent counts match handed; *Transmitting*, then *Listen only*; offline after Stop; the node's error counters unchanged | **Done** 2026-12-17: armed through the confirmation; Replay of 2,000 frames (500 a second): 2,000 handed over and sent, none skipped or late, 4.1 s, then *Listen only*, still armed; looping, then *Stop replay*: 1,451 handed over and sent, *Listen only*; Create's 450 frames written, then sent, 450 sent; Stop during a loop: *Offline*, disarmed; the board's normal-mode status (TEC 0, REC 0) in the header; the node's bus errors 0 throughout. Not checked: the guard's stop on the board, which needs the ECU's IDs on the bus |
+| **The simulated ECU (#26)** | The CANPico on a caterham-can-node in LISTEN ACK. **A:** the simulator's program from `canpico/simulator.py` for 40 s, its broadcast on `0x18FF0002` with made-up rows whose byte 0 is `0x21`–`0x24` (not row numbers, so the node can't lock onto them and nothing reaches the display), 6-byte frames on `0x123` every 100 ms, memory updates, and the delay and share changed halfway. The timing read from the node's own log (timestamped in its receive interrupt), as statistics. **B:** the app: arm, Simulate on `0x18FF0002` (the same made-up rows), change the delay and share, *Stop simulating*, Simulate again, Stop. Never the ECU's IDs | Rows on time; nothing skipped; *Transmitting*, then *Listen only*; offline after Stop; the node's error counters unchanged and its stream not locked | **Done 2026-12-17** (bench).<br>**A:** 2,368 frames sent in 40.1 s, none skipped, TEC 0 and REC 0, offline at `END`. On the wire, 2,000 broadcast frames (50.06 a second), all in order: within a cycle 10.01 ms apart on average (7.99 to 11.84 ms, standard deviation 0.69 ms), the gap 47.9 to 51.5 ms, each row every 80.00 ms (78.4 to 81.8). The first version was 93 gaps over 12 ms (worst 21 ms): USB on the board took up to 11.4 ms a line and 12.8 ms a status line (timed on the board), so USB now waits for the gap. A probe sending one frame every 10 ms with nothing else in its loop was on time through either queue (standard deviation 0.35 ms).<br>**B:** the board's firmware read; armed through the confirmation; *Transmitting*, the header in normal mode with TEC 0 and REC 0, about 51 broadcast frames a second, the drive's values shown; *Stop simulating*: *Stopped*, *Listen only*, still armed; Stop: *Offline*, disarmed.<br>The node stayed in LISTEN+ACK, its stream unlocked, bus errors 0.<br>**Not done:** answers to read requests on the board (they need the node in POLL, which wasn't asked for); the guard's stop on the board (it needs the ECU's IDs on the bus); the car broadcast on `0x0CBB0001` and `0x32E` (the node would stream it to the display) |
 | **Always offline afterwards (#16)** | `./capture --bench-beacon` into a caterham-can-node, stopped by SIGINT (started with SIGINT ignored, as by a shell's `&`), SIGTERM, SIGHUP and `kill -9`; `kill -9` also during an error flood (`can ack off`), with the CANPico writing all the time to a port nobody reads. The node's frame count shows when the beacon stops. Also `--seconds`, and pulling the USB cable mid-recording | Offline each time, said so, and a later recording starts cleanly. After `kill -9`, the beacon stops within about 2 s. With USB pulled, the board restarts with CAN off | **Done 2026-12-17 in part** (bench). SIGINT, SIGTERM and SIGHUP: each stopped it in 0.26 s with exit status 0 and "The CANPico is offline.", and the node saw no beacon frame after it. `kill -9` on a quiet bus: the beacon had stopped by the node's first reading, 1.6 s after. During the flood: 191 more resends after the reading at 1.6 s, at about 3,200 a second, so it stopped about 1.7 s after. Every next recording started cleanly, and the CANPico answered at the REPL afterwards. `--seconds`: the 330 s POLL run, offline, exit status 0. **Not done:** pulling the USB cable |
 
 Keep the evidence (`can-summary` output, counts, the controller's status) with the

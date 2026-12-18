@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **The simulated ECU, here (#26, CAP-15):** moved from caterham-can-node's `tools/ecu_sim.py`,
+  which now calls it.
+  - **`./simulate --bench`** and a **Simulate** page in the app: the 420R's broadcast (measured)
+    or the 620R's (inferred), a made-up drive or held values, and answers to read requests as
+    the ECU gives them, with a settable delay and a share left unanswered.
+  - **The board keeps the timing** of the broadcast and answers itself; the laptop sends only
+    the values. It reads and writes USB only in the 50 ms gap after row 4, so on the wire (the
+    bench, by the node's log) the rows stay 8 to 11.8 ms apart and each comes every 80 ms.
+  - **The variables** are the node's polled ones; a test keeps them to the node's table when the
+    node's clone is beside this one.
+  - **Guarded like a replay:** bench mode, 2 s of listening first, offline at once on another
+    ECU's traffic, and a stop when nothing acknowledges.
+- **No test can open a real port (#26):** `tests/conftest.py` refuses real serial ports and finds
+  no CANPico unless a test's fake is in place.
 - **Replay and Create in the app (#24, CAP-12, CAP-14, CAP-16):**
   - **Replay:** a recording, its IDs, start, length, speed and loop, with the counts as it runs.
     It stops after 2 s with nothing acknowledged, and listens again when it ends.

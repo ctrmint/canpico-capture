@@ -26,10 +26,11 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 | `canpico/safety.py` | Arming per connection, and the car guard |
 | `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, replays, Stop |
 | `canpico/create.py` | Made-up frames: frames by ID and bytes, a car's broadcast rows with values held or ramped, written as a recording |
+| `canpico/simulator.py` | The simulated ECU: its program for the board, the variables the node polls, a made-up drive, and `simulate()` |
 
-- **Sessions report through events.** `record()` and `replay()` give them to a callback, in
-  the session's own thread: the recorder's `Started` and `Progress`, the replayer's
-  `Progress`, once a second. They return a result with the counts and why they stopped. The
+- **Sessions report through events.** `record()`, `replay()` and `simulate()` give them to a
+  callback, in the session's own thread: the recorder's `Started` and `Progress`, the
+  replayer's and the simulator's `Progress`, once a second. They return a result with the counts and why they stopped. The
   core never prints, exits or needs GTK.
 - **Board I/O runs in the thread that calls the session.** The app runs them in a worker
   thread (`canpico/connection.py`) and passes their events to its UI thread. The UI reads the
@@ -45,16 +46,18 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
   or started. A program that didn't start is stopped, and its port freed. A recording whose
   file can't be written stops the CANPico before saying so.
 
-## The app (`canpico_app/`, #22, #24)
+## The app (`canpico_app/`, #22, #24, #26)
 
 - **The header** always shows the board's state: *Offline*, *Listen only*, *Acknowledging* or
   *Transmitting*, from the session's own start, with TEC, REC and the error state from the
   board's status line. Stop (Ctrl+.) and the bench switch are beside it.
+- **The pages are in a sidebar** (#26), Alt+1 onwards: a header has no room for six of them, and
+  more are planned.
 - **Every connection starts listen-only and disarmed.** Switching to acknowledging, or to the
   beacon, restarts the session with the new program: the board goes offline in between.
   Nothing switches while recording.
-- **Transmitting** (the bench beacon, Replay, and Create's Send) needs bench mode armed for this
-  connection, after a confirmation that names what will transmit. Then the car guard: 2 s of
+- **Transmitting** (the bench beacon, Replay, Create's Send and Simulate) needs bench mode armed
+  for this connection, after a confirmation that names what will transmit. Then the car guard: 2 s of
   listening with none of the ECU's traffic (`0x0CBB0001`, `0x0CBE0111`, `0x32E`), and during
   the run, a stop as soon as any appears (back to listen-only, disarmed) or once nothing is
   acknowledging (offline). The guard is a heuristic; arming is the safeguard.
@@ -66,6 +69,7 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
     acknowledged. When it ends by itself, or with *Stop replay*, the board listens again, in
     the mode it had, and the 2 s of listening start again before the next run. While it runs,
     the header's TEC and REC come from the replayer's status lines.
+  - **The simulator** is guarded the same way on the board, and ends the same way.
   - **No ECU writes:** on `0x0CBE1101` (29-bit), only a single frame
     `07 01 00 00 00 00 <page> <address>` or a first frame of that form followed by its
     continuations, in sequence, can be sent (`ecu.RequestRule`). Create refuses anything else
@@ -74,6 +78,10 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
   420R's, measured; the 620R's timing is inferred), its values held or ramped evenly over the
   run, and frames by ID and bytes, one or several in turn at a period. It writes them as a
   pcap with a candump log, or sends them as a replay. Nothing in it transmits by itself.
+- **Simulate** runs the simulated ECU (below) until *Stop simulating*: the car, a made-up drive
+  or held values, and the broadcast's ID are set before it starts; the answers' delay and the
+  share left unanswered can change while it runs. It shows the counts and the values it is
+  sending.
 - **Always offline at the end:** Stop, closing the window (it waits for `OFFLINE`, at most
   10 s), Ctrl+Q, SIGINT, SIGTERM or SIGHUP, a lost port, or a fault in the worker. If the app
   itself dies, the board goes offline by itself 2 s later.
@@ -201,6 +209,58 @@ REPL, which sets the controller to normal mode and reads lines from USB (#10, #1
   is the limit: about 60 KB/s, and a line costs about 0.7 ms plus 16 µs a character. The
   first version, one frame per line split with `str.split()` (1.2 ms on the board), managed
   about 370.
+
+## The simulated ECU (`canpico/simulator.py`, under `./simulate`; bench only)
+
+A CANPico that does what the ECU does on the bus (CAP-15, #26), for testing the node and the dash
+on a bench. It moved here from the node's `tools/ecu_sim.py` (ADR 0003, decision 6), which now
+calls it.
+
+| Line | Direction | Meaning |
+|---|---|---|
+| `READY` | CANPico to laptop | The simulator is running |
+| `R <row> <hex>` | Laptop to CANPico | A broadcast row's 8 bytes, kept until changed |
+| `M <hex>` | Laptop to CANPico | Memory: triples of page, address and byte, up to 20 a line |
+| `C <delay ms> <unanswered %>` | Laptop to CANPico | The answers' delay and the share left unanswered |
+| `T <id hex> <1 or 0> <hex>` | Laptop to CANPico | One frame now, 29-bit or 11-bit (the node's broadcast diagnostics, #78) |
+| `K` | Laptop to CANPico | Keep-alive |
+| `END` | Laptop to CANPico | Stop |
+| `S <sent> <skipped> <answered> <unanswered> <dropped> <gap max µs> <gap mean µs> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. The gaps are between a request's frames, as the board received them |
+| `OFFLINE end`, `OFFLINE quiet` or `OFFLINE ecu` | CANPico to laptop | As the replayer's |
+
+- **The board keeps the broadcast's timing** (ADR 0003, decision 4): rows 1 to 4, one every
+  10 ms, then a 50 ms gap, so each row every 80 ms, as the 420R sends them. The laptop sends a
+  row only when it changes, at most every 50 ms.
+  - **USB waits for the gap.** On the board, reading a line took up to 11.4 ms and writing the
+    status line up to 12.8 ms (bench, 2026-12-17), so a slot could be 10 ms late. Now the board
+    reads lines and writes its status only while the next row is at least 15 ms away (`USB_MS`):
+    in the gap after row 4, which leaves about 35 ms of every 80 for USB. The status goes first,
+    so lines can't starve it, and a memory line holds at most 20 bytes.
+  - **No pauses inside a cycle:** each row's frame is built once, when the row arrives, and the
+    garbage is collected in the gap.
+  - **Measured on the wire** by the node's log (bench, 2026-12-17): frames within a cycle 10.01 ms
+    apart on average (7.99 to 11.84 ms), each row every 80.00 ms (78.4 to 81.8). Before these
+    changes, 93 of 1,500 gaps in a cycle were over 12 ms, the worst 21 ms.
+  - A slot more than 40 ms late starts the cycle again rather than sending a burst.
+  - One-off frames (`T`) go out in the gap too; answers go out at once, whenever a request
+    arrives.
+- **Answers** come from the memory map: a read request on `0x0CBE1101` (ISO-TP, reassembled on
+  the board) gets `81 <bytes>` on `0x0CBE0111`, ISO-TP with no flow control, through the FIFO
+  queue so a reply's frames keep their order (#73 in the node). Anything but a read request
+  gets no answer. The delay holds an answer back; the share is spread evenly (with 25 %,
+  every fourth request).
+- **The variables** are the node's polled ones (`MBE_9A4_VARS` in the node's `mbe_poll.c`),
+  scaled and little-endian as the ECU stores them. `tests/test_simulator.py` checks them
+  against the node's table when the node's clone is beside this one (or
+  `CATERHAM_CAN_NODE` names it), and checks every page's answer as the node reassembles it.
+- **The cars:** the 420R's broadcast as measured on the owner's car (29-bit `0x0CBB0001`); the
+  620R's on `0x32E` with the rows its calibration configures, inferred. The made-up drive:
+  idle, a pull to 6,500 rpm, a lift and a cruise, every 60 s, warming from 60 °C to 88 °C.
+- **The car guard runs on the board** as in the replayer: any of the ECU's traffic other than
+  its own (it never hears itself) takes it offline at once. It stops after 6 s with nothing
+  acknowledged on the command line, 2 s in the app.
+- **Offline at the end** as the other programs: `END`, Ctrl-C, or 2 s with nothing from the
+  laptop.
 
 ## Timestamps
 

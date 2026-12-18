@@ -270,7 +270,7 @@ class ReplayPage(Columns):
         for c in ("suggested-action", "destructive-action"):
             self.button.remove_css_class(c)
         self.button.add_css_class("destructive-action" if self.running else "suggested-action")
-        can_start = (armed and not busy and not (conn.replaying) and self.frames is not None
+        can_start = (armed and not busy and conn.job is None and self.frames is not None
                      and conn.state in ("listen", "ack"))
         self.button.set_sensitive(self.running or bool(can_start))
         setting = not self.running and not self.loading

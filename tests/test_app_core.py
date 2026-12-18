@@ -16,9 +16,10 @@ import serial
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
-from canpico import board, connection, create, ecu, monitor, recorder, recording, safety  # noqa: E402
+from canpico import board, connection, create, ecu, monitor, recorder, recording, safety, simulator  # noqa: E402
 from canpico.files import CAN_EFF_FLAG, Frame, load_frames, read_pcap  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
+from test_simulator import FakeSim  # noqa: E402
 from test_capture import (ACK_ERROR, CRC_ERROR, FRAMES, FakeCANPico, error_record,  # noqa: E402
                           frame_record, frames_in)
 
@@ -750,3 +751,87 @@ def test_disarming_after_stop_plans_nothing(conn):
     conn.stop()
     conn.disarm()
     assert conn.wait(5) and conn.state == "offline"
+
+
+# The connection's simulator (#26).
+
+def sim_job(**kw):
+    return connection.SimJob(ecu.PROFILE_420R, **kw)
+
+
+def test_the_simulator_needs_arming_and_listening_first(conn):
+    with pytest.raises(safety.Refused, match="Not connected"):
+        conn.simulate(sim_job())
+    ready_to_send(conn, arm=False)
+    with pytest.raises(safety.Refused, match="armed"):
+        conn.simulate(sim_job())
+    conn.arm()
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+    with pytest.raises(safety.Refused, match="Listening first"):
+        conn.simulate(sim_job())
+    assert FakeSim.last is None
+
+
+def test_the_simulator_is_refused_on_an_ecus_bus(conn):
+    conn.connect()
+    wait_for(lambda: conn.state == "listen" and conn.monitor.snapshot()["ecu_frames"] > 0)
+    real_sleep(0.25)
+    conn.arm()
+    with pytest.raises(safety.Refused, match="ECU"):
+        conn.simulate(sim_job())
+    assert FakeSim.last is None
+
+
+def test_the_simulator_runs_its_settings_change_and_it_listens_again(conn):
+    ready_to_send(conn)
+    conn.simulate(sim_job(delay_ms=5, unanswered=10, broadcast_id=(0x18FF0002, True)))
+    wait_for(lambda: conn.simulating and FakeSim.last is not None and FakeSim.last.rows)
+    assert conn.job_word == "Simulating" and conn.state == "transmitting"
+    for refused in (lambda: conn.set_mode("ack"), lambda: conn.replay(connection.ReplayJob(made_up())),
+                    lambda: conn.simulate(sim_job())):
+        with pytest.raises(safety.Refused, match="Simulating"):
+            refused()
+    conn.sim_settings(30, 50)
+    wait_for(lambda: FakeSim.last.settings == [(30, 50)])
+    wait_for(lambda: any(isinstance(e, simulator.Progress) for e in conn.lis.events), 3)
+    assert conn.monitor.snapshot()["status"]["mode"] == "NORMAL"          # the header sees it transmitting
+    conn.end_replay()
+    wait_for(lambda: conn.state == "listen" and not conn.simulating)
+    ended = next(e for e in conn.lis.events if isinstance(e, connection.SimEnded))
+    assert ended.result.why == "Switching" and not ended.result.failed and ended.result.offline
+    w = FakeSim.last.written
+    assert b"BID = 0x18FF0002" in w and b"delay = 5\n" in w and b"share = 10\n" in w and b"mode=CAN.NORMAL" in w
+    assert sorted(FakeSim.last.rows) == [1, 2, 3, 4] and FakeSim.last.mem
+    assert conn.armed and conn.mode == "listen" and b"LISTEN_ONLY" in code_of(FakeCANPico.last)
+
+
+@pytest.mark.parametrize("why, reason", [("ecu", None), ("quiet", "went offline by itself")])
+def test_the_board_ending_the_simulator(conn, why, reason):
+    ready_to_send(conn)
+    FakeSim.offline_after = (3, why)
+    conn.simulate(sim_job())
+    if why == "ecu":                                             # the car guard: listen-only, disarmed
+        wait_for(lambda: (safety.ECU_SEEN in [r for _, r in conn.lis.states]) and conn.state == "listen")
+        assert not conn.armed and conn.mode == "listen"
+    else:
+        assert conn.wait(5)
+        assert conn.state == "offline" and reason in conn.reason and not conn.armed
+
+
+def test_nothing_acknowledging_the_simulator_takes_it_offline(conn, monkeypatch):
+    monkeypatch.setattr(connection, "NO_ACK", 0.8)
+    ready_to_send(conn)
+    FakeSim.stuck = True
+    conn.simulate(sim_job())
+    assert conn.wait(6)
+    assert conn.state == "offline" and "acknowledged a frame for 0.8 s" in conn.reason and not conn.armed
+
+
+def test_stop_takes_the_simulator_offline(conn):
+    ready_to_send(conn)
+    conn.simulate(sim_job(held=True))
+    wait_for(lambda: conn.simulating)
+    conn.stop()
+    assert conn.wait(5) and conn.state == "offline" and not conn.armed
+    assert b"\nEND\n" in FakeSim.last.written and FakeSim.last.closed

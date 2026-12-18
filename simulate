@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs the simulated ECU on the CANPico: BENCH ONLY, it transmits on the ECU's IDs. Uses this
+# folder's .venv (make venv) when it exists, otherwise python3. Same options as canpico_simulate.py.
+here="$(cd "$(dirname "$0")" && pwd)"
+py="$here/.venv/bin/python"
+[ -x "$py" ] || py=python3
+exec "$py" "$here/canpico_simulate.py" "$@"

@@ -42,6 +42,7 @@ from canpico_app.app import App  # noqa: E402
 from test_app_core import quiet_records  # noqa: E402
 from test_capture import FakeCANPico, frame_record, frames_in  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
+from test_simulator import FakeSim  # noqa: E402
 
 
 def spin(cond=lambda: False, timeout=5.0):
@@ -464,3 +465,69 @@ def test_create_sends_once_armed(win):
     assert spin(lambda: page.state_row.get_title() == "Done", 10)
     assert FakeReplayer.last.frames == [(0x456, False, b"\x01\x02")] * 30
     assert spin(lambda: win.badge.get_label() == "Listen only")
+
+
+# Simulate (#26).
+
+def test_simulate_waits_for_bench_mode_and_runs_until_ended(win, tmp_path):
+    page = win.simulate_page
+    win.replay_page.load(a_recording(tmp_path))                       # so only simulating greys Replay out
+    assert spin(lambda: win.replay_page.frames is not None)
+    assert page.bid.get_text() == "0CBB0001" and not page.button.get_sensitive()      # offline
+    page.car.set_selected(1)
+    assert page.bid.get_text() == "0000032E"                                           # the 620R's
+    page.car.set_selected(0)
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    real_sleep(0.25)
+    spin(timeout=0.1)
+    assert not page.button.get_sensitive() and page.button.get_visible()   # not armed: greyed, not hidden
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: page.button.get_sensitive()) and win.replay_page.button.get_sensitive()
+    page.bid.set_text("zz")
+    assert not page.button.get_sensitive() and page.bid.has_css_class("error")
+    page.bid.set_text("18FF0002")
+    assert page.button.get_sensitive() and not page.bid.has_css_class("error")
+    page.delay.set_value(5)
+    page.toggle()
+    assert spin(lambda: page.running and page.button.get_label() == "Stop simulating")
+    assert page.state_row.get_subtitle() == "The 420R, broadcast on 18FF0002"
+    assert not page.car.get_sensitive() and not page.bid.get_sensitive() and page.delay.get_sensitive()
+    assert spin(lambda: page.counts.labels["Broadcast sent"].get_label() not in ("–", "0"), 3)
+    assert page.shown.labels["Engine speed, rpm"].get_label() not in ("–", "")
+    page.unanswered.set_value(25)                                     # changed while it runs
+    assert spin(lambda: FakeSim.last.settings and FakeSim.last.settings[-1] == (5, 25))
+    assert not win.connect_page.mode.get_sensitive() and not win.record_page.button.get_sensitive()
+    assert not win.replay_page.button.get_sensitive() and not win.create_page.send.get_sensitive()
+    win.activate_action("win.record", None)
+    assert win.last_refusal == "Simulating"
+    page.toggle()
+    assert spin(lambda: not page.running and win.badge.get_label() == "Listen only")
+    assert page.state_row.get_title() == "Stopped" and win.conn.armed
+    w = FakeSim.last.written
+    assert b"BID = 0x18FF0002" in w and b"BEXT = True" in w and b"delay = 5\n" in w and FakeSim.last.closed
+
+
+def test_the_guard_on_the_board_ends_the_simulator_in_the_app(win):
+    page = win.simulate_page
+    armed_and_listening(win)
+    FakeSim.offline_after = (3, "ecu")
+    page.toggle()
+    assert spin(lambda: win.status.get_label() == safety.ECU_SEEN and win.badge.get_label() == "Listen only")
+    assert page.state_row.get_title().startswith("Stopped: the ECU") and not win.conn.armed
+    assert not win.bench.get_active() and not page.running
+
+
+def test_stop_ends_the_simulator_offline(win):
+    page = win.simulate_page
+    armed_and_listening(win)
+    page.values.set_selected(1)                                       # held
+    page.toggle()
+    assert spin(lambda: page.running)
+    assert page.shown.labels["Engine speed, rpm"].get_label() == "900"
+    win.activate_action("win.stop", None)
+    assert spin(lambda: win.badge.get_label() == "Offline")
+    assert not page.running and page.button.get_label() == "Simulate" and not page.button.get_sensitive()
+    assert not win.conn.armed and FakeSim.last.closed

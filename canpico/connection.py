@@ -1,5 +1,5 @@
-"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-16): listening and replay sessions run one
-after another in a worker thread, never the UI's; arming and the car guard before anything
+"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-15, CAP-16): listening, replay and simulator
+sessions run one after another in a worker thread, never the UI's; arming and the car guard before anything
 transmits; Stop; and always offline at the end.
 
 It needs no GTK. post(fn, *args) runs fn where the UI wants it (the app passes GLib.idle_add);
@@ -9,7 +9,7 @@ the listener's methods are called through it:
   changed (None, or a sentence for people);
 - event(event): the session's events (canpico.recorder's Started, Progress, RecordingStarted,
   RecordingStopped, RecordingFailed; for a replay, ReplayStarted, canpico.replayer's Progress,
-  and ReplayEnded);
+  and ReplayEnded; for the simulator, SimStarted, canpico.simulator's Progress, and SimEnded);
 - armed(armed): bench mode armed or disarmed.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import itertools
 import threading
 from dataclasses import dataclass
 
-from . import ecu, recorder, replayer
+from . import ecu, recorder, replayer, simulator
 from .board import BoardError
 from .monitor import Monitor
 from .safety import ECU_SEEN, LISTEN, Arming, CarGuard, Refused
@@ -49,7 +49,34 @@ class ReplayEnded:
     result: replayer.Result
 
 
-NO_ACK = LISTEN            # seconds with nothing acknowledged before a replay stops (CAP-16)
+@dataclass
+class SimJob:
+    """The simulated ECU (CAP-15): a car's broadcast and answers to read requests."""
+    profile: ecu.Profile
+    held: bool = False                 # hold idle values instead of the made-up drive
+    delay_ms: int = 0                  # before each answer
+    unanswered: int = 0                # percent of read requests left unanswered
+    broadcast_id: tuple | None = None  # (id, extended) instead of the car's
+    what: str = "Simulate"
+    sim: simulator.Simulation | None = None   # while it runs: for changing the delay and the share
+
+    def values(self, t):
+        """The values it sends t seconds in, by HELD's names."""
+        return simulator.HELD if self.held else simulator.Drive().values(t)
+
+
+@dataclass
+class SimStarted:
+    job: SimJob
+
+
+@dataclass
+class SimEnded:
+    job: SimJob
+    result: simulator.Result
+
+
+NO_ACK = LISTEN            # seconds with nothing acknowledged before a replay or the simulator stops
 
 
 class Listener:
@@ -84,7 +111,7 @@ class Connection:
         self.thread = None
         self._next = None                 # the next session's (mode, beacon), or None to go offline
         self._session_stop = None
-        self._job = None                  # the replay running, if one is
+        self._job = None                  # the replay or simulator running, if one is
         self._stopping = False            # Stop was pressed: nothing more is planned
         self.last_result = None
 
@@ -119,8 +146,8 @@ class Connection:
             raise Refused("Not connected")
         if self.session is not None and self.session.recording is not None:
             raise Refused("Recording")
-        if self.replaying:
-            raise Refused("Replaying")
+        if self.job_word:
+            raise Refused(self.job_word)
         if mode == self.mode and not self.beaconing:
             return
         self.mode = mode
@@ -134,10 +161,10 @@ class Connection:
         self.post(self.listener.armed, True)
 
     def disarm(self):
-        """Disarm: the beacon or a replay stops, and listening goes on."""
+        """Disarm: the beacon, a replay or the simulator stops, and listening goes on."""
         if self.beaconing:
             self.beacon(False)
-        if self.replaying:
+        if self._job is not None:
             self.end_replay()
         self._disarm()
 
@@ -180,8 +207,8 @@ class Connection:
         self.arming.check(self.id)
         if self.session is not None and self.session.recording is not None:
             raise Refused("Recording")
-        if self.replaying:
-            raise Refused("Replaying")
+        if self.job_word:
+            raise Refused(self.job_word)
         frames, _ = ecu.only_read_requests(job.frames)
         if not frames:
             raise Refused("Nothing to send")
@@ -190,13 +217,51 @@ class Connection:
             self.beaconing = False
         self._switch(("replay", job))
 
+    def simulate(self, job):
+        """Run the simulated ECU (a SimJob) until end_replay() or Stop, then go back to listening.
+        Refused as replay() is, and guarded the same way on the board: it stops at once if
+        another ECU's traffic appears, and after 2 s with nothing acknowledged."""
+        if not self.connected:
+            raise Refused("Not connected")
+        self.arming.check(self.id)
+        if self.session is not None and self.session.recording is not None:
+            raise Refused("Recording")
+        if self.job_word:
+            raise Refused(self.job_word)
+        self.guard.check_start()
+        if self.beaconing:
+            self.beaconing = False
+        self._switch(("simulate", job))
+
+    def sim_settings(self, delay_ms, unanswered):
+        """Change the simulator's answer delay and unanswered share while it runs."""
+        job = self._job
+        if isinstance(job, SimJob):
+            job.delay_ms, job.unanswered = int(delay_ms), int(unanswered)
+            if job.sim is not None:
+                job.sim.set(job.delay_ms, job.unanswered)
+
+    @property
+    def job(self):
+        """The replay or simulator running, or None."""
+        return self._job
+
     @property
     def replaying(self):
-        return self._job is not None
+        return isinstance(self._job, ReplayJob)
+
+    @property
+    def simulating(self):
+        return isinstance(self._job, SimJob)
+
+    @property
+    def job_word(self):
+        """Replaying, Simulating, or None: why something else is refused."""
+        return "Replaying" if self.replaying else "Simulating" if self.simulating else None
 
     def end_replay(self):
-        """Stop a replay and go back to listening (Stop goes offline)."""
-        if self.replaying and self.connected:
+        """Stop a replay or the simulator and go back to listening (Stop goes offline)."""
+        if self._job is not None and self.connected:
             self._switch((self.mode, False))
 
     def stop(self, reason="Stopped"):
@@ -265,8 +330,8 @@ class Connection:
                         break
                     self._session_stop = Stop()
                 mode, beacon = nxt
-                if mode == "replay":
-                    reason, carry_on = self._replay(beacon)
+                if mode in ("replay", "simulate"):
+                    reason, carry_on = (self._replay if mode == "replay" else self._simulate)(beacon)
                     if carry_on:
                         continue
                     break
@@ -333,10 +398,43 @@ class Connection:
             return str(e), False
         finally:
             self._job = None
+        return self._after(result, ReplayEnded(job, result))
+
+    def _simulate(self, job):
+        """Run the simulator: as _replay."""
+        self._job = job
+        self.monitor.not_listening()
+        self.state = "transmitting"
+        self.post(self.listener.state, "transmitting", None)
+        self.post(self.listener.event, SimStarted(job))
+        drive = simulator.Drive()
+
+        def update(t):
+            return simulator.scene(job.profile, simulator.HELD if job.held else drive.values(t))
+
+        def progress(e):
+            if isinstance(e, simulator.Progress) and e.status:
+                self.monitor.status_line(e.status)
+            self.post(self.listener.event, e)
+        sim = simulator.Simulation(self.port, job.profile, bitrate=self.bitrate, delay_ms=job.delay_ms,
+                                   unanswered=job.unanswered, stop=self._session_stop, on_event=progress,
+                                   broadcast_id=job.broadcast_id, no_ack=NO_ACK)
+        job.sim = sim
+        try:
+            result = sim.run(update)
+        except BoardError as e:
+            return str(e), False
+        finally:
+            job.sim = None
+            self._job = None
+        return self._after(result, SimEnded(job, result))
+
+    def _after(self, result, ended):
+        """After a replay or the simulator: (reason, carry on)."""
         self.last_result = result
         if result.state.get("status"):
             self.monitor.status_line(result.state["status"])
-        self.post(self.listener.event, ReplayEnded(job, result))
+        self.post(self.listener.event, ended)
         switching = self._session_stop.reason == "Switching"
         with self.lock:
             planned = self._next is not None

@@ -1,21 +1,41 @@
 """The fake CANPico as a fixture for the app's tests (test_app_core.py, test_app.py): the recorder's
 fake (test_capture.py), which becomes the replayer's (test_replay.py) when the replayer's program
 is uploaded. test_capture.py and test_replay.py have their own fixtures of the same name, which
-take precedence there."""
+take precedence there.
+
+no_real_ports keeps every test away from a real CANPico (#26): a test that reached one would
+transmit on the bench bus."""
 import sys
 from pathlib import Path
 
 import pytest
+import serial
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
 from canpico import board  # noqa: E402
 from test_capture import FakeCANPico  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
+from test_simulator import FakeSim  # noqa: E402
+
+
+class NoRealPort(serial.SerialException):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def no_real_ports(monkeypatch, tmp_path):
+    """No test opens a real port: serial.Serial refuses unless a test's fake replaces it, and
+    find_port finds nothing unless a test points it at its own folder."""
+    def refuse(port=None, *args, **kwargs):
+        raise NoRealPort(f"a test tried to open {port}: tests never open a real port")
+    monkeypatch.setattr(serial, "Serial", refuse)
+    monkeypatch.setattr(board, "BY_ID", str(tmp_path / "no-real-ports" / "*MicroPython*-if00"))
 
 
 class FakeBoard:
-    """One port: the recorder's fake until the replayer's program arrives, then the replayer's."""
+    """One port: the recorder's fake until the replayer's or the simulator's program arrives, then
+    that one's."""
     last = None
 
     def __init__(self, *args, **kwargs):
@@ -27,7 +47,7 @@ class FakeBoard:
         if isinstance(self.dev, FakeCANPico) and b.endswith(b"\x04") and b"CANFrame.from_bytes" in b:
             old, (args, kwargs) = self.dev, self._args
             old.close()
-            self.dev = FakeReplayer(*args, **kwargs)
+            self.dev = (FakeSim if b"REQ = 0x0CBE1101" in b else FakeReplayer)(*args, **kwargs)
             self.dev.written = old.written
         return self.dev.write(b)
 
@@ -47,5 +67,6 @@ def fake(monkeypatch):
     FakeReplayer.skipped, FakeReplayer.acked, FakeReplayer.answer_end = 0, True, True
     FakeReplayer.deaf, FakeReplayer.on_line, FakeReplayer.offline_after = False, None, None
     FakeReplayer.last = None
+    FakeSim.stuck, FakeSim.offline_after, FakeSim.last = False, None, None
     yield FakeCANPico
-    FakeCANPico.on_read = FakeReplayer.on_line = FakeReplayer.offline_after = None
+    FakeCANPico.on_read = FakeReplayer.on_line = FakeReplayer.offline_after = FakeSim.offline_after = None

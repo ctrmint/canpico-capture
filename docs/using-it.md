@@ -134,6 +134,33 @@ on a car.** It refuses to run without `--bench`.
 | Late frames | The recording is faster than the CANPico can take over USB (about 1,000 frames a second): lower `--speed`, or replay fewer IDs with `--id` |
 | "No frames to play with those options" | The `--id`, `--start` or `--seconds` choice left nothing |
 
+## A simulated ECU (bench only)
+
+`./simulate` makes the CANPico do what the ECU does on the bus: it sends a car's broadcast and
+answers read requests, so a dash or a CAN node can be tested on the bench, polling included.
+**It transmits on the ECU's own IDs, so it never goes on a car.** It refuses to run without
+`--bench`.
+
+```bash
+./simulate --bench                                   # the 420R, a made-up drive, until Ctrl-C
+./simulate --bench --car 620R --held                 # the 620R (inferred), idle values held
+./simulate --bench --delay-ms 20 --unanswered 10     # slow answers, 1 request in 10 unanswered
+```
+
+- **The broadcast:** rows 1 to 4, 10 ms apart, every 80 ms, as the 420R sends them on
+  `0x0CBB0001`. The 620R's (`0x32E`) is inferred from its calibration. `--broadcast-id` sends it
+  on another ID, for a bench where the dash shouldn't show it.
+- **The values:** a made-up drive, round and round every minute (idle, a pull to 6,500 rpm, a
+  lift, a cruise), or idle values held (`--held`).
+- **Answers:** read requests on `0x0CBE1101` are answered on `0x0CBE0111` as the ECU does, with
+  the variables caterham-can-node polls. `--delay-ms` holds each answer back; `--unanswered`
+  leaves that share of requests without one. Anything but a read request gets no answer.
+- **Wiring and acknowledging** as for `./replay`. It stops after 6 s with nothing acknowledged.
+- **The car guard:** if another ECU's traffic appears (the broadcast or replies from elsewhere),
+  it goes offline at once and says so.
+- **At the end:** the frames sent and skipped, requests answered, unanswered and dropped, and the
+  longest gap between a request's frames.
+
 ## Checking a capture
 
 ```bash
@@ -168,8 +195,11 @@ make venv                                          # sees the system's GTK
 - **Create:** a car's broadcast with values held or ramped (*From*, *To*), and frames by ID and
   bytes; several steps separated by commas go in turn, one every period. *Write recording*
   saves a pcap and a log; *Send* (bench only) transmits them.
+- **Simulate (bench only):** a simulated ECU, as `./simulate`: the car, a made-up drive or held
+  values, and the broadcast's ID, then *Simulate*. The answers' delay and the share left
+  unanswered can change while it runs. It shows its counts and the values it is sending.
 - **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection
-  transmit: the bench beacon, Replay and Create's *Send*. Before transmitting, the app listens
+  transmit: the bench beacon, Replay, Create's *Send* and Simulate. Before transmitting, the app listens
   for 2 s and refuses if the ECU's traffic is there; it stops if the ECU appears. That check
   can't see a sleeping ECU: **never arm it on a car.**
 - **No ECU writes:** on the ECU's request ID `0x0CBE1101`, only read requests are ever sent.
@@ -183,7 +213,7 @@ make venv                                          # sees the system's GTK
 | Ctrl+R | Record or stop recording |
 | Ctrl+M | Add a marker |
 | Ctrl+P | Pause the trace |
-| Alt+1 to Alt+5 | Connect, Watch, Record, Replay, Create |
+| Alt+1 to Alt+6 | Connect, Watch, Record, Replay, Create, Simulate |
 | Ctrl+Q | Quit |
 
 ## Troubleshooting
