@@ -1,18 +1,20 @@
 # Changelog
 
-## Unreleased
+## 2.1 (2026-12-18)
 
-- **The app as a bench instrument (#46, CAP-23, ADR 0004):** a new look on every page, with the
-  same behaviour.
-  - **Screens and readouts:** live data on dark screens in both styles, each figure in a
-    fixed-width face with its unit, in a slot that doesn't move as the value changes.
-  - **The header strip:** lamps beside the mode's and the bus state's words, then TEC and REC.
-  - **The bench interlock:** *Armed* over hazard stripes in the header, red *TX* tags on the pages
-    that transmit, and under every run button the reason it can't start (the owner asked why
-    Replay was greyed out: bench mode wasn't armed).
-  - **The pages grouped** as Bus, Bench and Checks.
-  - **A scope's graph,** identity colours for the ECU's broadcast, requests and replies in the IDs
-    table and the trace, and the OBD plug drawn from its pins on the wiring card.
+The app as a bench instrument (#46, CAP-23, ADR 0004): a new look on every page, with the same behaviour.
+
+- **Screens and readouts:** live data on dark screens in both styles, each figure in a
+  fixed-width face with its unit, in a slot that doesn't move as the value changes.
+- **The header strip:** lamps beside the mode's and the bus state's words, then TEC and REC.
+- **The bench interlock:** *Armed* over hazard stripes in the header, red *TX* tags on the pages
+  that transmit, and under every run button the reason it can't start (the owner asked why
+  Replay was greyed out: bench mode wasn't armed).
+- **The pages grouped** as Bus, Bench and Checks.
+- **A scope's graph,** identity colours for the ECU's broadcast, requests and replies in the IDs
+  table and the trace, and the OBD plug drawn from its pins on the wiring card.
+- **Updating an installed app (#48):** the docs say how. CANPico in the app grid runs from the
+  clone, so pulling or checking out a release updates it; close the app and open it again.
 
 ## 2.0 (2026-12-18)
 

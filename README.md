@@ -44,6 +44,9 @@ system's packages, and `make install-app` puts it in the app grid.
   listening, acknowledging or transmitting.
 - **Transmitting needs bench mode,** armed for each connection.
 - **On the ECU's request ID, only read requests are ever sent.**
+- **It reads like a bench instrument** (ADR 0004): live data on dark screens, a lamp beside
+  each state's word, and under every run button the reason it can't start.
+- **An installed app runs from this clone,** so `git pull` updates it: close it and open it again.
 
 Details are in [docs/using-it.md](docs/using-it.md#the-desktop-app).
 
@@ -150,5 +153,5 @@ the CANPico wired to the node on a bench, never to a car. Details are in
 - **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap and lost lines, and reads the pcap back. The code the CANPico runs is tested too, under CPython with a stand-in for the board.
 - **The same CANPico** has replayed recorded traffic into the dash and captured the dash's read requests on the bench, using simpler scripts. `./replay` is those scripts made into a tested command; its own hardware check is in the test plan.
 - **It has recorded a live bus:** on 2026-11-27, a Caterham 420R's bus at the OBD port, listen-only, with Easimap reading. The other hardware checks are listed in the [test plan](docs/test-plan.md).
-- **The desktop app** (#14) has every page planned for it, and its tests drive the real window under a virtual display. Connect, Watch, Record, Replay, Create, Simulate, Flood and Scenarios have run on the bench with a CANPico; End to end hasn't yet. The [test plan](docs/test-plan.md) says what each hardware check covered and what's still to do.
+- **The desktop app** (#14) has every page planned for it, and its tests drive the real window under a virtual display. Connect, Watch, Record, Replay, Create, Simulate, Flood and Scenarios have run on the bench with a CANPico; End to end hasn't yet. The look of 2.1 (#46) has so far been checked only under a virtual display, not yet in a GNOME session or on the bench. The [test plan](docs/test-plan.md) says what each hardware check covered and what's still to do.
 - **Changes** are listed in [CHANGELOG.md](CHANGELOG.md).

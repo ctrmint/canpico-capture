@@ -350,6 +350,9 @@ make install-app                                   # CANPico in GNOME's app grid
 - **In the app grid:** `make install-app` puts CANPico in GNOME's app grid and dash, with its
   icon. It still runs from this clone, so run `make uninstall-app` before moving or deleting the
   clone. Both touch only `~/.local/share`; neither needs root.
+- **Updating:** the installed app runs whatever the clone has checked out, so `git pull` (or
+  `git checkout v2.1`) updates it; close the app and open it again. About gives the version and
+  the commit. Run `make install-app` again only after moving the clone.
 - **Light or dark:** the panel follows GNOME's style. Live data is on dark screens in both
   (ADR 0004).
 - **The header strip:** the mode's lamp and word (*Listen only*, *Acknowledging*,
