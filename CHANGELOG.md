@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **End to end over Wi-Fi (#38, CAP-20; bench only):** `./endtoend --bench` and an **End to end**
+  page measure a caterham-can-node from its CAN input to its stream.
+  - **On CAN,** the simulated ECU counts row 1's engine speed, 1, 2, 3, …, and the board notes
+    when it sent each. Its status lines carry its clock onto the laptop's.
+  - **The stream** is received as a display receives it, read with the node's own `c7ns.py`:
+    nothing is sent to the node and no secret is used.
+  - **It reports** the delay from each count's CAN frame to the first VALUES showing it, the counts
+    lost or seen after a newer one, and the datagrams missed or received twice.
+  - **It needs a stream first:** with no STATUS from a node in 3 s, the CANPico never transmits.
 - **A node's log against a recording (#36, CAP-20):** `./compare` and a **Compare** page match a
   caterham-can-node log frame by frame against a recording of the same run.
   - **The node's own reader** reads the log, from its clone beside this one: one copy of the format.

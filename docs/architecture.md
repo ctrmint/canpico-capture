@@ -8,10 +8,10 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 
 ## The code
 
-`./capture`, `./replay`, `./simulate`, `./flood`, `./scenario`, `./compare` and the desktop app
-(`./canpico-app`) are front ends over one core: the `canpico` package (#20, ADR 0003). The command
-line's front ends, `canpico_capture.py`, `canpico_replay.py`, `canpico_simulate.py`,
-`canpico_flood.py`, `canpico_scenario.py` and `canpico_compare.py`, hold
+`./capture`, `./replay`, `./simulate`, `./flood`, `./scenario`, `./compare`, `./endtoend` and the
+desktop app (`./canpico-app`) are front ends over one core: the `canpico` package (#20, ADR 0003).
+The command line's front ends, `canpico_capture.py`, `canpico_replay.py`, `canpico_simulate.py`,
+`canpico_flood.py`, `canpico_scenario.py`, `canpico_compare.py` and `canpico_endtoend.py`, hold
 only the options, the printing and the exit status. The app's,
 `canpico_app/`, holds only its window and pages (#22).
 
@@ -26,14 +26,16 @@ only the options, the printing and the exit status. The app's,
 | `canpico/monitor.py` | What Watch shows: per ID, the trace, bus load, error events, TEC and REC, decoded values, polls, the broadcast's timing; and what the car guard looks for |
 | `canpico/recording.py` | The app's recording: splitting by size or time, a trigger with the seconds before it, markers |
 | `canpico/safety.py` | Arming per connection, and the car guard |
-| `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, replays, Stop |
+| `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, replays, the simulator, floods, scenarios, end to end, Stop |
 | `canpico/create.py` | Made-up frames: frames by ID and bytes, a car's broadcast rows with values held or ramped, written as a recording |
 | `canpico/simulator.py` | The simulated ECU: its program for the board, the variables the node polls, a made-up drive, faults while it runs, and `simulate()` |
 | `canpico/faults.py` | Faults (CAP-18): what each does and tests, as people write them, their checks, and their lines to the board |
 | `canpico/boundary.py` | The device's transmit boundary (CAP-20): what a node may send in each mode, the board's sorting of what it hears (shared by the simulator, the replayer and the flood) and the laptop's, and the marked frames |
 | `canpico/flood.py` | The flood: its program for the board, the plan (IDs, data, pace) and its checks, the rate reached from the board's transmit times, and `flood()` |
 | `canpico/scenario.py` | Test scenarios: the format, the runner (each step through the recorder, the replayer, the simulator or the flood), the checks and the reports |
-| `canpico/compare.py` | A caterham-can-node log against a recording (CAP-20): the node's own reader, loaded from its clone; the clocks' alignment; matching, late and missing frames; the timing |
+| `canpico/nodetools.py` | caterham-can-node's own tools, loaded by file from its clone (beside this one, or `CATERHAM_CAN_NODE`): its log reader and its stream reader, so neither format is copied here |
+| `canpico/compare.py` | A caterham-can-node log against a recording (CAP-20): the node's own reader; the clocks' alignment; matching, late and missing frames; the timing |
+| `canpico/endtoend.py` | End to end over Wi-Fi (CAP-20): the board's clock on the laptop's, the node's stream received, and each count's delay, losses and repeats |
 
 - **Sessions report through events.** `record()`, `replay()`, `simulate()`, `flood()` and a
   scenario's `run()` give them to a callback, in the session's own thread: the recorder's `Started`
@@ -106,6 +108,9 @@ only the options, the printing and the exit status. The app's,
   `reports` beside the recordings. One that only listens needs no arming.
 - **Compare** runs `compare.compare_files` in a thread of its own, not the board's worker: it
   never touches the CANPico, and works offline.
+- **End to end** runs `endtoend.run` in the board's worker (`connection.end_to_end`), guarded and
+  armed as Simulate is: the header says *Transmitting* only once the simulator has started. With
+  no stream from a node it ends before the CANPico transmits, and the connection listens again.
 - **Always offline at the end:** Stop, closing the window (it waits for `OFFLINE`, at most
   10 s), Ctrl+Q, SIGINT, SIGTERM or SIGHUP, a lost port, or a fault in the worker. If the app
   itself dies, the board goes offline by itself 2 s later.
@@ -252,6 +257,7 @@ calls it.
 | `K` | Laptop to CANPico | Keep-alive |
 | `END` | Laptop to CANPico | Stop |
 | `S <sent> <skipped> <answered> <unanswered> <dropped> <gap max µs> <gap mean µs> <held> <faults> <fault or -> <controller status>` | CANPico to laptop | Every 0.5 s, and at the end. The gaps are between a request's frames, as the board received them; held, the frames faults kept back; faults, how many were made; then the fault under way |
+| `Q <µs>`, then the `S` line, then `V <count> <µs>` lines | CANPico to laptop | Counting only (`./endtoend`, #38): in place of the `S` line alone, the board's clock as it starts writing, the status, then each count sent since the last, with when its row 1 went out. Written as bytes in one go: text writes run at about 12 KB/s, bytes at about 110 KB/s |
 | `H <read-request frames> <others>`, `X r\|o <ms> <id hex> <1 or 0> <hex or ->` | CANPico to laptop | What it heard from other nodes (`canpico/boundary.py`, #34), with the status line when the counts change: the frames of read requests in Easimap's form on `0x0CBE1101`, and the others, the ECU's own left out; then each of the first 4 and 8 kept, from the program's start |
 | `OFFLINE end`, `OFFLINE quiet` or `OFFLINE ecu` | CANPico to laptop | As the replayer's |
 
@@ -391,8 +397,8 @@ The format, the steps, the checks and the reports are in [scenarios.md](scenario
 ## A node's log against a recording (`canpico/compare.py`, under `./compare`; CAP-20, #36)
 
 - **The node's own reader:** `tools/caterham_logger/clog.py` from caterham-can-node's clone (beside
-  this one, or `CATERHAM_CAN_NODE`), loaded from its file with `importlib`: it needs only Python's
-  standard library. Nothing of the format is copied here. Error frames are left out.
+  this one, or `CATERHAM_CAN_NODE`), loaded from its file with `importlib` (`canpico/nodetools.py`):
+  it needs only Python's standard library. Nothing of the format is copied here. Error frames are left out.
 - **The offset:** the most common difference, to the millisecond, between the two sides' times
   for frames that appear at most 3 times on each side (ID, format, remote, bytes). With fewer than
   3 of those, a sample of 500 of the recording's frames.
@@ -405,6 +411,28 @@ The format, the steps, the checks and the reports are in [scenarios.md](scenario
   side is paired the same way within 2 s: late. The rest, inside the span both logs cover, is
   missing; outside it, counted apart. The first 20 missing on each side are kept to list.
 - **Speed:** about 2 s for a 10 MB log (317,000 frames) against 3,000 frames.
+
+## End to end over Wi-Fi (`canpico/endtoend.py`, under `./endtoend`; CAP-20, #38; bench only)
+
+- **Counting on the board:** the simulator, with `count`, puts a count in row 1's engine speed
+  (bytes 2 and 3, 1 rpm a step) as it sends each row 1, and notes `utime.ticks_us()` as it hands
+  the frame to the controller (about 0.25 ms before it has left, on a free bus at 500 kbit/s). The laptop can't time the rows itself: it sends a row's values only when they
+  change, and the board sends them in its own slots.
+- **The board's clock on the laptop's:** each `Q` line's µs is unwrapped (it wraps at 2^30, about
+  18 minutes), and its arrival minus it is an offset that includes USB's delay. The least offset
+  within 10 s either side is taken: the drift between the clocks is followed, and USB's delays
+  drop out but for the least of them.
+- **The stream** is read with the node's `tools/c7ns.py`, which checks each datagram's CRC. VALUES,
+  STATUS and FRAMES are kept with their arrival times. COMMAND and REPLY, which carry the node's
+  HMAC, are left alone. The socket joins the group on the interface given, and takes unicast to
+  the port too. Nothing is sent.
+- **The analysis:** each datagram is taken once per (session, sequence). For each count, the
+  first VALUES showing it as valid gives the delay and the node's age. Lost counts are the ones
+  after the first shown that never appear. A VALUES showing an older count than the newest shown
+  is older after newer. Sequence numbers not received are counted per session.
+- **A run:** the receiver starts and waits up to 3 s for a STATUS, so the node and its mode are
+  known before and after. Then the simulator runs with held values and counting, and the stream
+  is read for 0.5 s more before the receiver closes.
 
 ## Timestamps
 

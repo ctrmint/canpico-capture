@@ -31,8 +31,10 @@ class Board:
     """The CANPico as the replayer sees it. lines: (ms, text) arriving over USB; text '!' is a
     Ctrl-C. room: free slots in the FIFO transmit queue. ack: whether queued frames get sent."""
 
-    def __init__(self, lines, room=32, ack=True, fail_send=False, heard=(), guard=False, line_ms=0, write_ms=0):
+    def __init__(self, lines, room=32, ack=True, fail_send=False, heard=(), guard=False, line_ms=0, write_ms=0,
+                 us0=0):
         self.now = 0
+        self.us0 = us0                        # utime.ticks_us() at board.now 0 (they wrap at 2**30)
         self.line_ms = line_ms                # what reading a line costs the board, ms
         self.write_ms = write_ms              # and writing one
         self.collected = 0                    # gc.collect() calls
@@ -118,7 +120,15 @@ class Board:
                     raise KeyboardInterrupt
                 return text + "\n"
 
+        class Buffer:
+            def write(self, b):
+                assert isinstance(b, bytes)
+                board.out += b.decode()
+                board.now += board.write_ms
+
         class Stdout:
+            buffer = Buffer()
+
             def write(self, s):
                 board.out += s
                 board.now += board.write_ms
@@ -127,6 +137,7 @@ class Board:
         self.modules = {
             "rp2": types.SimpleNamespace(CAN=CAN, CANFrame=CANFrame),
             "utime": types.SimpleNamespace(ticks_ms=lambda: board.now, ticks_diff=lambda a, b: a - b,
+                                           ticks_us=lambda: (board.us0 + board.now * 1000) % (1 << 30),
                                            ticks_add=lambda a, b: a + b,
                                            sleep_ms=lambda ms: setattr(board, "now", board.now + ms)),
             "ubinascii": types.SimpleNamespace(unhexlify=binascii.unhexlify, hexlify=binascii.hexlify),

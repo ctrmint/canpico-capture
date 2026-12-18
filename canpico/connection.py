@@ -22,7 +22,7 @@ import itertools
 import threading
 from dataclasses import dataclass
 
-from . import ecu, flood, recorder, replayer, simulator
+from . import ecu, endtoend, flood, recorder, replayer, simulator
 from . import scenario as scenarios
 from .board import BoardError
 from .monitor import Monitor
@@ -126,6 +126,33 @@ class ScenarioEnded:
     report: scenarios.Report
     paths: tuple | None                # (Markdown, JSON), or None if they couldn't be written
     error: str | None = None           # why they couldn't
+
+
+@dataclass
+class EndToEndJob:
+    """End to end over Wi-Fi (CAP-20, #38): the simulator counting row 1's engine speed, and the
+    node's stream received (canpico/endtoend.py)."""
+    profile: ecu.Profile
+    seconds: float = 30.0
+    broadcast_id: tuple | None = None  # (id, extended) instead of the car's
+    stream_port: int = endtoend.PORT
+    group: str = endtoend.GROUP
+    interface: str = "0.0.0.0"
+    receiver: object = None            # a stand-in for endtoend.Receiver (tests): called to make one
+    what: str = "End to end"
+
+
+@dataclass
+class EndToEndStarted:
+    job: EndToEndJob
+
+
+@dataclass
+class EndToEndEnded:
+    job: EndToEndJob
+    run: endtoend.Run | None           # None: it couldn't run (why)
+    why: str | None = None
+    no_stream: bool = False            # why: no stream from a node was heard
 
 
 NO_ACK = LISTEN            # seconds with nothing acknowledged before a replay, the simulator or a flood stops
@@ -301,6 +328,22 @@ class Connection:
             self.beaconing = False
         self._switch(("flood", job))
 
+    def end_to_end(self, job):
+        """Run end to end over Wi-Fi (an EndToEndJob) until its time is up, end_replay() or Stop, then
+        go back to listening. Refused and guarded as simulate() is. With no stream from a node, the
+        CANPico isn't started: it listens again, and EndToEndEnded says why."""
+        if not self.connected:
+            raise Refused("Not connected")
+        self.arming.check(self.id)
+        if self.session is not None and self.session.recording is not None:
+            raise Refused("Recording")
+        if self.job_word:
+            raise Refused(self.job_word)
+        self.guard.check_start()
+        if self.beaconing:
+            self.beaconing = False
+        self._switch(("endtoend", job))
+
     def flood_rate(self, rate):
         """A new rate for the flood running, frames a second."""
         job = self._job
@@ -366,10 +409,16 @@ class Connection:
         return isinstance(self._job, ScenarioJob)
 
     @property
+    def end_to_end_running(self):
+        return isinstance(self._job, EndToEndJob)
+
+    @property
     def job_word(self):
-        """Replaying, Simulating, Flooding, Running a scenario, or None: why something else is refused."""
+        """Replaying, Simulating, Flooding, Running a scenario, Running end to end, or None: why
+        something else is refused."""
         return ("Replaying" if self.replaying else "Simulating" if self.simulating else "Flooding" if self.flooding
-                else "Running a scenario" if self.scenario_running else None)
+                else "Running a scenario" if self.scenario_running
+                else "Running end to end" if self.end_to_end_running else None)
 
     def end_replay(self):
         """Stop a replay, the simulator, a flood or a scenario and go back to listening (Stop goes offline)."""
@@ -442,9 +491,9 @@ class Connection:
                         break
                     self._session_stop = Stop()
                 mode, beacon = nxt
-                if mode in ("replay", "simulate", "flood", "scenario"):
+                if mode in ("replay", "simulate", "flood", "scenario", "endtoend"):
                     reason, carry_on = {"replay": self._replay, "simulate": self._simulate, "flood": self._flood,
-                                        "scenario": self._scenario}[mode](beacon)
+                                        "scenario": self._scenario, "endtoend": self._end_to_end}[mode](beacon)
                     if carry_on:
                         continue
                     break
@@ -615,6 +664,48 @@ class Connection:
             return report.why, False
         if stopped and not planned:
             return report.why, False
+        if not planned:
+            with self.lock:
+                self._next = (self.mode, False)
+        self._set_state("starting", None)
+        return None, True
+
+    def _end_to_end(self, job):
+        """Run end to end: as _simulate. Waiting for the node's stream, the board is offline; the
+        header says Transmitting once the simulator has started."""
+        self._job = job
+        self.monitor.not_listening()
+        self.post(self.listener.event, EndToEndStarted(job))
+
+        def progress(e):
+            if isinstance(e, simulator.Started):
+                self.state = "transmitting"
+                self.post(self.listener.state, "transmitting", None)
+            p = getattr(e, "progress", None)
+            if p is not None and p.status:
+                self.monitor.status_line(p.status)
+            self.post(self.listener.event, e)
+        try:
+            run = endtoend.run(self.port, job.seconds, profile=job.profile, bitrate=self.bitrate,
+                               broadcast_id=job.broadcast_id, stream_port=job.stream_port, group=job.group,
+                               interface=job.interface, stop=self._session_stop, on_event=progress,
+                               receiver=job.receiver() if job.receiver else None)
+        except BoardError as e:
+            return str(e), False
+        except endtoend.Unavailable as e:
+            run, why, no_stream = None, str(e), isinstance(e, endtoend.NoStream)
+        else:
+            why, no_stream = None, False
+        finally:
+            self._job = None
+        if run is not None and run.sim is not None:
+            return self._after(run.sim, EndToEndEnded(job, run))
+        self.post(self.listener.event, EndToEndEnded(job, run, why, no_stream))   # the CANPico never started
+        with self.lock:
+            planned = self._next is not None
+            stopped = self._session_stop.requested and self._session_stop.reason != "Switching"
+        if stopped and not planned:
+            return None, False
         if not planned:
             with self.lock:
                 self._next = (self.mode, False)

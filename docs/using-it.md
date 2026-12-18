@@ -288,6 +288,43 @@ It sends nothing and needs no CANPico.
 - **The exit status** is 0 when nothing is missing, 1 when something is, and 2 when the files
   can't be compared.
 
+## End to end over Wi-Fi (bench only)
+
+`./endtoend` measures a caterham-can-node from its CAN input to its Wi-Fi stream (#38): the
+delay from each CAN frame to the stream, and every value lost or repeated on the way.
+
+```bash
+./endtoend --bench --seconds 60
+./endtoend --bench --seconds 300 --json result.json
+```
+
+**It transmits rows numbered 1 to 4, so it needs `--bench`.** Wire the CANPico straight to the
+node, never to a car. The node locks onto the rows and streams their values to every receiver: a
+display on its network shows engine speeds counting up from 1.
+
+- **On CAN:** the simulated ECU sends the 420R's broadcast (`--car 620R` for the other) with the
+  engine speed counting 1, 2, 3, …, one step for each row 1, so a new count every 80 ms. The
+  board notes when it sent each.
+- **On this computer:** the node's stream, received as a display receives it, on UDP port 5010
+  (`--stream-port`), by multicast (`--group`, `--interface`) or by unicast with this computer
+  as one of the node's targets. This computer must be on the node's network. It's read with the
+  node's own `tools/c7ns.py`, from its clone beside this one (or `CATERHAM_CAN_NODE`). Nothing is
+  sent to the node and no secret is used.
+- **First it waits up to 3 s for the node's STATUS:** with none, it says so and the CANPico
+  never transmits. It prints the node's version, mode and broadcast before and after.
+- **One clock:** the board's times are carried onto this computer's by its status lines, so the
+  delays are measured on one clock. They read low by the least USB delay, about a millisecond.
+- **The delay** is from each count's CAN frame to the first VALUES datagram showing it: earliest,
+  5 %, median, 95 % and latest. The node sends VALUES every 50 ms, so up to 50 ms of it is the
+  wait for the next one. The node's own age of the value in that datagram is shown too.
+- **Lost** counts never appear in the stream, counted from the first one shown. The ones before
+  it went while the node locked on, and are counted apart. **Older after newer** counts VALUES
+  showing an older count than one already shown.
+- **Datagrams:** the sequence numbers not received, and those received twice. A reply the node
+  sent to another device also leaves a gap, so a gap here isn't always a loss.
+- **The exit status** is 0 when every count arrived in order, 1 when one didn't, and 2 when it
+  couldn't run: no stream, the node's clone missing, or no CANPico.
+
 ## Checking a capture
 
 ```bash
@@ -338,8 +375,13 @@ make venv                                          # sees the system's GTK
 - **Compare:** a node's log and a recording, then *Compare*, as `./compare` does. The counts, the
   timing, and the first frames missing from each side; *Show bytes* adds their bytes. It needs
   no CANPico.
+- **End to end (bench only):** the car, the seconds, and the stream's port and group, then
+  *Run*, as `./endtoend --bench` does. Greyed out until bench mode is armed. While it runs: sent,
+  skipped, the datagrams received and the engine speed in the stream. At the end: the node, the
+  counts lost or out of order, the datagrams, and the delay. With no stream from a node, it says
+  *No stream heard* and the CANPico listens again without transmitting.
 - **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection
-  transmit: the bench beacon, Replay, Create's *Send*, Simulate, Flood and scenarios that transmit. Before transmitting, the app listens
+  transmit: the bench beacon, Replay, Create's *Send*, Simulate, Flood, scenarios that transmit and End to end. Before transmitting, the app listens
   for 2 s and refuses if the ECU's traffic is there; it stops if the ECU appears. That check
   can't see a sleeping ECU: **never arm it on a car.**
 - **No ECU writes:** on the ECU's request ID `0x0CBE1101`, only read requests are ever sent.
@@ -354,6 +396,7 @@ make venv                                          # sees the system's GTK
 | Ctrl+M | Add a marker |
 | Ctrl+P | Pause the trace |
 | Alt+1 to Alt+9 | Connect, Watch, Record, Replay, Create, Simulate, Flood, Scenarios, Compare |
+| Alt+0 | End to end |
 | Ctrl+Q | Quit |
 
 ## Troubleshooting

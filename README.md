@@ -108,6 +108,18 @@ frames missing from either side and the timing differences, after aligning the t
 the node's own log reader, from its clone beside this one, and sends nothing. Details are in
 [docs/using-it.md](docs/using-it.md#a-nodes-log-against-a-recording).
 
+## End to end over Wi-Fi (bench only)
+
+```bash
+./endtoend --bench --seconds 60
+```
+
+The simulated ECU counts the engine speed up from 1 on CAN while this computer receives the node's
+Wi-Fi stream, as a display does. It says how long each count took from its CAN frame to the
+stream, and which were lost or came back after a newer one. **It transmits rows numbered 1 to 4:**
+the CANPico wired to the node on a bench, never to a car. Details are in
+[docs/using-it.md](docs/using-it.md#end-to-end-over-wi-fi-bench-only).
+
 `--bitrate` takes 125000, 250000, 500000 (the default) or 1000000.
 
 ## Private data

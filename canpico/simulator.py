@@ -121,6 +121,11 @@ assert "{" not in SHARED and "}" not in SHARED          # CODE goes through str.
 # <dropped> <gap max us> <gap mean us> <held> <faults> <fault or -> <status> every 0.5 s, with
 # canpico/boundary.py's H and X lines (what it heard from other nodes) when there are new ones,
 # OFFLINE end|quiet|ecu. Held: frames a fault kept back (rows, answers, one-off frames).
+# Counting (CAP-20, #38, for ./endtoend): row 1's engine speed (bytes 2 and 3) is 1, 2, 3, ... on
+# the board, one step for each row 1 sent with no fault under way; each status write then starts
+# with Q <the board's µs> and ends with V <count> <µs when it was sent> for each, through
+# sys.stdout.buffer (about ten times faster than text: the V lines would otherwise cost the gap).
+# The µs wrap at 2**30, as utime.ticks_us() does.
 CODE = r"""
 from rp2 import CAN, CANFrame
 import gc, sys, utime, ubinascii, uselect
@@ -149,6 +154,9 @@ hz = c.get_time_hz()
 pl = uselect.poll()
 pl.register(sys.stdin, uselect.POLLIN)
 w = sys.stdout.write
+cq = {count}
+cnt = 1
+cl = []
 rd = sys.stdin.readline
 why = 'end'
 slot = 0
@@ -167,8 +175,15 @@ def fault_end():
     fk = ''
 
 def status():
-    w('S %d %d %d %d %d %d %d %d %d %s %s\n' % (sent, skipped, answered, unanswered, dropped, gmax, gsum // gn if gn else 0,
-                                             held, faults, fk or '-', c) + htext())
+    global cl
+    s = ('S %d %d %d %d %d %d %d %d %d %s %s\n' % (sent, skipped, answered, unanswered, dropped, gmax, gsum // gn if gn else 0,
+                                               held, faults, fk or '-', c) + htext())
+    if cq:
+        v = ''.join(['V %d %d\n' % x for x in cl])
+        cl = []
+        sys.stdout.buffer.write(('Q %d\n' % utime.ticks_us() + s + v).encode())
+    else:
+        w(s)
 
 w('READY\n')
 try:
@@ -191,9 +206,15 @@ try:
                         d = raw[r]
                         d = d[:fv] if fk == 'short' else d[:1] + (b'\x00' if fk == 'zeros' else b'\xff') * (len(d) - 1)
                         f = CANFrame.from_bytes(record(BID, BEXT, d))
+                    elif cq and r == 1 and not fk:
+                        d = raw[1]
+                        f = CANFrame.from_bytes(record(BID, BEXT, d[:2] + bytes([cnt & 255, cnt >> 8]) + d[4:]))
                     if c.get_send_space(fifo=True) > 0:
                         c.send_frames(f, fifo=True)
                         sent += 1
+                        if cq and r == 1 and not fk:
+                            cl.append((cnt, utime.ticks_us()))
+                            cnt = cnt + 1 if cnt < 65535 else 1
                     else:
                         skipped += 1
                 if slot == 3:
@@ -332,12 +353,14 @@ USB_MS = 15                # lines and the status only when the next row is at l
 M_PER_LINE = 20            # memory bytes a line: reading one costs the board about 0.7 ms + 16 µs a character
 
 
-def code(profile, bitrate=500000, delay_ms=0, unanswered=0, broadcast_id=None):
+def code(profile, bitrate=500000, delay_ms=0, unanswered=0, broadcast_id=None, count=False):
     """The program for the board: profile an ecu.Profile (its broadcast ID and format), unless
-    broadcast_id gives (id, extended) instead (a bench without the display: never the ECU's)."""
+    broadcast_id gives (id, extended) instead (a bench without the display: never the ECU's).
+    count: row 1's engine speed counted on the board, with the time of each (./endtoend)."""
     bid, bext = broadcast_id if broadcast_id else (profile.id, profile.ext)
     return CODE.format(profile=PROFILES[bitrate], bid=f"0x{bid:X}", bext="True" if bext else "False",
-                       delay=int(delay_ms), share=int(unanswered), quiet_ms=QUIET_MS, usb_ms=USB_MS)
+                       delay=int(delay_ms), share=int(unanswered), quiet_ms=QUIET_MS, usb_ms=USB_MS,
+                       count=1 if count else 0)
 
 
 def scale_raw(value, nbytes, lo, hi):
@@ -447,12 +470,18 @@ def lines_for(rows, mem, sent_rows, sent_mem):
 NUMBERS = ("sent", "skipped", "answered", "unanswered", "dropped", "gap_max_us", "gap_mean_us", "held", "faults")
 
 
-def parse_status(text, state):
+def parse_status(text, state, now=None):
     """Keep the latest 'S sent skipped answered unanswered dropped gap_max gap_mean held faults
-    fault status' line (fault: the kind under way, or -); return True once OFFLINE is seen."""
+    fault status' line (fault: the kind under way, or -); return True once OFFLINE is seen.
+    Counting: each Q line's board µs with now (when the text arrived) in state["clock"], and each V
+    line's count and µs with the index of its write's Q in state["counted"]."""
     for line in text.splitlines():
         p = line.split(None, 11)
-        if len(p) >= 11 and p[0] == "S" and all(x.isdigit() for x in p[1:10]):
+        if len(p) == 2 and p[0] == "Q" and p[1].isdigit():
+            state.setdefault("clock", []).append((int(p[1]), now))
+        elif len(p) == 3 and p[0] == "V" and p[1].isdigit() and p[2].isdigit() and state.get("clock"):
+            state.setdefault("counted", []).append((int(p[1]), int(p[2]), len(state["clock"]) - 1))
+        elif len(p) >= 11 and p[0] == "S" and all(x.isdigit() for x in p[1:10]):
             for k, v in zip(NUMBERS, p[1:10]):
                 state[k] = int(v)
             state["fault"] = None if p[10] == "-" else p[10]
@@ -512,8 +541,9 @@ class Simulation:
     faults.Fault, each started at its own time (at, seconds from the start)."""
 
     def __init__(self, port, profile=ecu.PROFILE_420R, *, bitrate=500000, delay_ms=0, unanswered=0, stop=None,
-                 on_event=None, broadcast_id=None, no_ack=None, faults=()):
+                 on_event=None, broadcast_id=None, no_ack=None, faults=(), count=False):
         self.port, self.profile, self.bitrate = port, profile, bitrate
+        self.count = count
         self.no_ack = NO_ROOM_LIMIT if no_ack is None else no_ack
         self.delay_ms, self.unanswered = delay_ms, unanswered
         self.broadcast_id = broadcast_id
@@ -536,8 +566,8 @@ class Simulation:
         frames (id, extended, data) to send now. Raises BoardError if the CANPico can't be opened
         or started."""
         board = Board(self.port)
-        _, rest = board.start(code(self.profile, self.bitrate, self.delay_ms, self.unanswered, self.broadcast_id),
-                              "simulator")
+        _, rest = board.start(code(self.profile, self.bitrate, self.delay_ms, self.unanswered, self.broadcast_id,
+                                   self.count), "simulator")
         state = {"pending": rest}
         bid, bext = self.broadcast_id or (self.profile.id, self.profile.ext)
         self.emit(Started(self.profile.name, bid, bext))
@@ -554,7 +584,7 @@ class Simulation:
             state["pending"] += data
             if b"\n" in state["pending"]:
                 done, _, state["pending"] = state["pending"].rpartition(b"\n")
-                parse_status(done.decode("utf-8", "replace"), state)
+                parse_status(done.decode("utf-8", "replace"), state, time.monotonic())
 
         try:
             while not self.stop.requested:
