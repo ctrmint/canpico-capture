@@ -1,7 +1,7 @@
 # Test scenarios (CAP-19)
 
-A scenario is a text file of steps that listen, acknowledge, send made-up frames or simulate the
-ECU, with checks on what each step counts. `./scenario` runs them from the command line and the
+A scenario is a text file of steps that listen, acknowledge, send made-up frames, simulate the
+ECU or flood the bus, with checks on what each step counts. `./scenario` runs them from the command line and the
 app's Scenarios page runs them in a window. Every run writes a Markdown report and a JSON report.
 
 **Made-up data only:** no step reads a recording, so a scenario can't carry a car's data.
@@ -13,6 +13,7 @@ app's Scenarios page runs them in a window. Every run writes a Markdown report a
 | `quiet-bus.scenario` | Listens for 10 s: no frames, no error events, nothing missed | A CAN node in LISTEN or LISTEN ACK |
 | `acknowledged.scenario` | Sends 100 frames a second on a bench ID for 10 s, then listens for 3 s: every frame sent, none skipped or late, TEC 0, and nothing heard afterwards | A CAN node acknowledging (LISTEN ACK) |
 | `busy-bus.scenario` | Two bench IDs at once, 400 and 100 frames a second, for 10 s: about a fifth of the bus at 500 kbit/s | A CAN node acknowledging (LISTEN ACK) |
+| `flood.scenario` | Floods for 10 s as fast as the bus takes them, 10 s at half the bus on 256 random bench IDs, and 5 s of bursts, then listens for 3 s: more than 20,000 sent at the most, none skipped at a load or in bursts, TEC and REC 0, and nothing heard afterwards | A CAN node or dash acknowledging (LISTEN ACK), nothing else transmitting |
 | `node-polling.scenario` | Simulates the 420R for 60 s with a made-up drive: at least 600 read requests answered, none dropped | A CAN node in POLL, and its display showing made-up values |
 
 The bench IDs' byte 0 (`0x21`, `0xA5`) is outside the broadcast's row numbers (1 to 8 and `0xFF`),
@@ -32,7 +33,7 @@ that's wanted.
 
 - **Every file is read before anything runs:** one that can't be read stops the lot, naming its
   line.
-- **A scenario that transmits** (a `send` or `simulate` step) needs `--bench`, and is refused
+- **A scenario that transmits** (a `send`, `simulate` or `flood` step) needs `--bench`, and is refused
   before the CANPico is opened without it. In the app, it needs bench mode armed.
 - **Reports** go in `reports/` under the current folder unless `--reports` names another; the
   app's go in `reports` beside its recordings (Documents/CANPico by default). A folder inside the
@@ -61,7 +62,8 @@ listen 3 s
 - **The heading lines** come first: `Title:` (required), `About:` and `Needs:`, once each. `Needs`
   says what the bench must have, in words; the app shows it before the run.
 - **Steps** start at the beginning of a line. **Indented lines** belong to the step above:
-  `frame` lines under `send`, and `expect` lines under any step but `wait`.
+  `frame` lines under `send`; `ids`, `data` and `burst` lines under `flood`; and `expect` lines
+  under any step but `wait`.
 - **Times** are `5 s`, `5s`, `500 ms` or `500ms`. A step lasts more than 0 s and at most an hour.
 - **IDs** are hexadecimal, with or without `0x`: up to three digits is an 11-bit ID, more is a
   29-bit one (`123`, `18FF0001`).
@@ -74,10 +76,32 @@ listen 3 s
 | `acknowledge <time>` | Listens and acknowledges, as `./capture --mode ack` | No (acknowledging only) |
 | `send for <time>`, then `frame <ID> <bytes> every <time>` lines | Sends the frames, each at its period, for the time, as `./replay` does | Yes |
 | `simulate <car> for <time> [held] [delay <time>] [unanswered <n> %] [broadcast <ID>\|off]` | The simulated ECU, as `./simulate`: `420R` or `620R`, a made-up drive or idle values held, answers held back by the delay (0 to 1000 ms), that share left unanswered, and the broadcast on another ID or off | Yes |
+| `flood for <time> at <n> fps\|max\|<n> %`, then an `ids` line, and `data` and `burst` lines if wanted | A flood, as `./flood`: the frames made on the board at that rate, as fast as the bus takes them, or at that share of the bus | Yes |
 | `wait <time>` | Nothing: the CANPico stays offline | No |
 
+Under a `flood` step:
+
+| Line | Gives |
+|---|---|
+| `ids <ID>`, `ids <ID>-<ID>`, `ids <ID>-<ID> random` | One ID, a range in turn, or random IDs in a range (required) |
+| `data [<bytes>] [counter\|random] [length <n>]` | The leading bytes, then zeros, a counter or random bytes, up to the length (8 by default) |
+| `burst <n> every <time>` | Bursts of 1 to 32 frames back to back, instead of `at …` on the step's line |
+
+```text
+flood for 10 s at max
+  ids 18FF0001
+  data 21 counter
+  expect sent > 20000
+flood for 5 s
+  ids 123
+  data A5
+  burst 32 every 20 ms
+  expect skipped = 0
+```
+
 On the ECU's request ID, `0x0CBE1101` (29-bit), a `frame` line can only be a read request, as in
-the app's Create (`ecu.RequestRule`); anything else there is refused when the file is read.
+the app's Create (`ecu.RequestRule`); anything else there is refused when the file is read. A
+flood never sends there: a range or random IDs skip it, and `ids 0CBE1101` is refused.
 
 ### Checks
 
@@ -89,6 +113,7 @@ each step has:
 | `listen`, `acknowledge` | `heard` (frames), `heard <ID>` (frames on that ID), `ids`, `errors` (error events), `missed` (frames the board couldn't keep), `ecu` (the ECU's frames), `tec`, `rec` |
 | `send` | `planned`, `handed` (to the board), `sent`, `skipped`, `late`, `refused`, `tec`, `rec` |
 | `simulate` | `sent`, `skipped`, `answered`, `unanswered`, `dropped`, `gap` (the longest gap in a request, µs), `tec`, `rec` |
+| `flood` | `made`, `sent`, `skipped`, `rate` (frames a second reached, from the board's transmit times), `tec`, `rec` |
 
 `expect sent = all` in a `send` step means every frame planned. TEC and REC are the controller's
 at the step's end.
@@ -96,7 +121,7 @@ at the step's end.
 ## What a run does
 
 - **Each step is a session of its own:** the board is uploaded the step's program (the recorder,
-  the replayer or the simulator, with their own guards), and goes offline at the end of the step.
+  the replayer, the simulator or the flood, with their own guards), and goes offline at the end of the step.
 - **Before each step that transmits,** the runner listens for 2 s. Any of the ECU's traffic
   (`0x0CBB0001`, `0x0CBE0111`, `0x32E`) stops the run there, with *Stopped: the ECU's traffic
   is on the bus*, and in the app it leaves the connection listen-only and disarmed. During the

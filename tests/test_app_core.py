@@ -16,10 +16,12 @@ import serial
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
-from canpico import board, connection, create, ecu, monitor, recorder, recording, safety, scenario, simulator  # noqa: E402,E501
+from canpico import (board, connection, create, ecu, flood, monitor, recorder, recording, safety,  # noqa: E402
+                     scenario, simulator)
 from canpico.files import CAN_EFF_FLAG, Frame, load_frames, read_pcap  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
 from test_simulator import FakeSim  # noqa: E402
+from test_flood import FakeFlood  # noqa: E402
 from test_capture import (ACK_ERROR, CRC_ERROR, FRAMES, FakeCANPico, error_record,  # noqa: E402
                           frame_record, frames_in)
 
@@ -835,6 +837,108 @@ def test_stop_takes_the_simulator_offline(conn):
     conn.stop()
     assert conn.wait(5) and conn.state == "offline" and not conn.armed
     assert b"\nEND\n" in FakeSim.last.written and FakeSim.last.closed
+
+
+# Floods (CAP-17, #30).
+
+def flood_job(**kw):
+    return connection.FloodJob(flood.Plan(0x18FF0001, lead=b"\x21", **kw.pop("plan", {})), **kw)
+
+
+def test_a_flood_needs_arming_and_listening_first(conn):
+    with pytest.raises(safety.Refused, match="Not connected"):
+        conn.flood(flood_job())
+    ready_to_send(conn, arm=False)
+    with pytest.raises(safety.Refused, match="armed"):
+        conn.flood(flood_job())
+    conn.arm()
+    with pytest.raises(flood.Invalid, match="No flood on 0x0CBE1101"):
+        conn.flood(connection.FloodJob(flood.Plan(ecu.REQUEST_ID)))
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+    with pytest.raises(safety.Refused, match="Listening first"):
+        conn.flood(flood_job())
+    assert FakeFlood.last is None
+
+
+def test_a_flood_is_refused_on_an_ecus_bus(conn):
+    conn.connect()
+    wait_for(lambda: conn.state == "listen" and conn.monitor.snapshot()["ecu_frames"] > 0)
+    real_sleep(0.25)
+    conn.arm()
+    with pytest.raises(safety.Refused, match="ECU"):
+        conn.flood(flood_job())
+    assert FakeFlood.last is None
+
+
+def test_a_flood_runs_guarded_takes_a_new_rate_and_listens_again(conn):
+    ready_to_send(conn)
+    conn.flood(flood_job(plan={"rate": 500}))
+    wait_for(lambda: conn.flooding and FakeFlood.last is not None and FakeFlood.last.running)
+    assert conn.job_word == "Flooding" and conn.state == "transmitting"
+    for refused in (lambda: conn.set_mode("ack"), lambda: conn.replay(connection.ReplayJob(made_up())),
+                    lambda: conn.simulate(sim_job()), lambda: conn.flood(flood_job())):
+        with pytest.raises(safety.Refused, match="Flooding"):
+            refused()
+    wait_for(lambda: conn.job is not None and conn.job.session is not None)
+    conn.flood_rate(1500)
+    wait_for(lambda: FakeFlood.last.rates == [1500])
+    wait_for(lambda: any(isinstance(e, flood.Progress) for e in conn.lis.events), 3)
+    assert conn.monitor.snapshot()["status"]["mode"] == "NORMAL"
+    assert isinstance(next(e for e in conn.lis.events if isinstance(e, (connection.FloodStarted, flood.Started))),
+                      connection.FloodStarted)
+    conn.end_replay()
+    wait_for(lambda: conn.state == "listen" and not conn.flooding)
+    ended = next(e for e in conn.lis.events if isinstance(e, connection.FloodEnded))
+    assert ended.result.why == "Switching" and not ended.result.failed and ended.result.offline
+    w = FakeFlood.last.written
+    assert b"\nguard = True\n" in w and b"mode=CAN.NORMAL" in w and b"\nrate = 500\n" in w
+    assert conn.armed and conn.mode == "listen" and b"LISTEN_ONLY" in code_of(FakeCANPico.last)
+
+
+def test_a_timed_flood_and_a_ramp_end_by_themselves(conn):
+    ready_to_send(conn)
+    conn.flood(flood_job(seconds=0.6))
+    wait_for(lambda: any(isinstance(e, connection.FloodEnded) for e in conn.lis.events), 5)
+    wait_for(lambda: conn.state == "listen" and not conn.flooding)
+    assert conn.armed
+    real_sleep(0.25)
+    conn.flood(flood_job(ramp=[1000, 2000], step_seconds=0.4))
+    wait_for(lambda: sum(isinstance(e, connection.FloodEnded) for e in conn.lis.events) == 2, 5)
+    ended = [e for e in conn.lis.events if isinstance(e, connection.FloodEnded)][-1]
+    assert [s.rate for s in ended.result.steps] == [1000, 2000] and FakeFlood.last.rates == [2000]
+    wait_for(lambda: conn.state == "listen")
+
+
+@pytest.mark.parametrize("why, reason", [("ecu", None), ("quiet", "went offline by itself")])
+def test_the_board_ending_a_flood(conn, why, reason):
+    ready_to_send(conn)
+    FakeFlood.offline_after = (2, why)
+    conn.flood(flood_job())
+    if why == "ecu":                                             # the car guard: listen-only, disarmed
+        wait_for(lambda: (safety.ECU_SEEN in [r for _, r in conn.lis.states]) and conn.state == "listen")
+        assert not conn.armed and conn.mode == "listen"
+    else:
+        assert conn.wait(5)
+        assert conn.state == "offline" and reason in conn.reason and not conn.armed
+
+
+def test_nothing_acknowledging_a_flood_takes_it_offline(conn, monkeypatch):
+    monkeypatch.setattr(connection, "NO_ACK", 0.8)
+    ready_to_send(conn)
+    FakeFlood.acked = False
+    conn.flood(flood_job(plan={"rate": 1000}))
+    assert conn.wait(6)
+    assert conn.state == "offline" and "acknowledged a frame for 0.8 s" in conn.reason and not conn.armed
+
+
+def test_stop_takes_a_flood_offline(conn):
+    ready_to_send(conn)
+    conn.flood(flood_job())
+    wait_for(lambda: conn.flooding)
+    conn.stop()
+    assert conn.wait(5) and conn.state == "offline" and not conn.armed
+    assert b"\nEND\n" in FakeFlood.last.written and FakeFlood.last.closed
 
 
 # Scenarios (CAP-19, #28).

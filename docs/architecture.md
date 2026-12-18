@@ -8,9 +8,10 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 
 ## The code
 
-`./capture`, `./replay`, `./simulate`, `./scenario` and the desktop app (`./canpico-app`) are
-front ends over one core: the `canpico` package (#20, ADR 0003). The command line's front ends,
-`canpico_capture.py`, `canpico_replay.py`, `canpico_simulate.py` and `canpico_scenario.py`, hold
+`./capture`, `./replay`, `./simulate`, `./flood`, `./scenario` and the desktop app (`./canpico-app`)
+are front ends over one core: the `canpico` package (#20, ADR 0003). The command line's front ends,
+`canpico_capture.py`, `canpico_replay.py`, `canpico_simulate.py`, `canpico_flood.py` and
+`canpico_scenario.py`, hold
 only the options, the printing and the exit status. The app's,
 `canpico_app/`, holds only its window and pages (#22).
 
@@ -28,11 +29,13 @@ only the options, the printing and the exit status. The app's,
 | `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, replays, Stop |
 | `canpico/create.py` | Made-up frames: frames by ID and bytes, a car's broadcast rows with values held or ramped, written as a recording |
 | `canpico/simulator.py` | The simulated ECU: its program for the board, the variables the node polls, a made-up drive, and `simulate()` |
-| `canpico/scenario.py` | Test scenarios: the format, the runner (each step through the recorder, the replayer or the simulator), the checks and the reports |
+| `canpico/flood.py` | The flood: its program for the board, the plan (IDs, data, pace) and its checks, the rate reached from the board's transmit times, and `flood()` |
+| `canpico/scenario.py` | Test scenarios: the format, the runner (each step through the recorder, the replayer, the simulator or the flood), the checks and the reports |
 
-- **Sessions report through events.** `record()`, `replay()`, `simulate()` and a scenario's
-  `run()` give them to a callback, in the session's own thread: the recorder's `Started` and
-  `Progress`, the replayer's and the simulator's `Progress`, once a second, and a scenario's
+- **Sessions report through events.** `record()`, `replay()`, `simulate()`, `flood()` and a
+  scenario's `run()` give them to a callback, in the session's own thread: the recorder's `Started`
+  and `Progress`, the replayer's, the simulator's and the flood's `Progress`, once a second (the
+  flood's `Started` and a ramp's `StepEnded` too), and a scenario's
   `RunStarted`, `Guarding`, `StepStarted`, `StepProgress`, `StepEnded` and `RunEnded`. They return a result with the counts and why they stopped. The
   core never prints, exits or needs GTK.
 - **Board I/O runs in the thread that calls the session.** The app runs them in a worker
@@ -59,8 +62,8 @@ only the options, the printing and the exit status. The app's,
 - **Every connection starts listen-only and disarmed.** Switching to acknowledging, or to the
   beacon, restarts the session with the new program: the board goes offline in between.
   Nothing switches while recording.
-- **Transmitting** (the bench beacon, Replay, Create's Send, Simulate and a scenario that sends
-  or simulates) needs bench mode armed
+- **Transmitting** (the bench beacon, Replay, Create's Send, Simulate, Flood and a scenario that
+  sends, simulates or floods) needs bench mode armed
   for this connection, after a confirmation that names what will transmit. Then the car guard: 2 s of
   listening with none of the ECU's traffic (`0x0CBB0001`, `0x0CBE0111`, `0x32E`), and during
   the run, a stop as soon as any appears (back to listen-only, disarmed) or once nothing is
@@ -73,10 +76,11 @@ only the options, the printing and the exit status. The app's,
     acknowledged. When it ends by itself, or with *Stop replay*, the board listens again, in
     the mode it had, and the 2 s of listening start again before the next run. While it runs,
     the header's TEC and REC come from the replayer's status lines.
-  - **The simulator** is guarded the same way on the board, and ends the same way.
+  - **The simulator** and **the flood** are guarded the same way on the board, and end the
+    same way.
   - **A scenario** listens for 2 s again before each step that transmits, and stops there on
-    the ECU's traffic: listen-only, disarmed. Its steps are the recorder's, the replayer's and
-    the simulator's sessions, with their own guards.
+    the ECU's traffic: listen-only, disarmed. Its steps are the recorder's, the replayer's, the
+    simulator's and the flood's sessions, with their own guards.
   - **No ECU writes:** on `0x0CBE1101` (29-bit), only a single frame
     `07 01 00 00 00 00 <page> <address>` or a first frame of that form followed by its
     continuations, in sequence, can be sent (`ecu.RequestRule`). Create refuses anything else
@@ -89,6 +93,9 @@ only the options, the printing and the exit status. The app's,
   or held values, and the broadcast's ID are set before it starts; the answers' delay and the
   share left unanswered can change while it runs. It shows the counts and the values it is
   sending.
+- **Flood** runs a flood (below) until its time is up, *Stop flood* or a ramp's end: the IDs,
+  the data and the pace are set before it starts; the rate or the load can change while it
+  runs. It shows the rate set and reached, sent, skipped, TEC and REC, and a ramp's steps.
 - **Scenarios** run one at a time, from the starter set or a file, until they end or *Stop
   scenario*; each step shows its state and checks as they come, and the report goes in
   `reports` beside the recordings. One that only listens needs no arming.
@@ -272,12 +279,54 @@ calls it.
 - **Offline at the end** as the other programs: `END`, Ctrl-C, or 2 s with nothing from the
   laptop.
 
+## The flood (`canpico/flood.py`, under `./flood`; bench only)
+
+Frames made on the CANPico itself (CAP-17, #30, ADR 0003 decision 4), so USB isn't the limit.
+
+| Line | Direction | Meaning |
+|---|---|---|
+| `READY <room>` | CANPico to laptop | Running; the room in the FIFO transmit queue (32) |
+| `R <frames a second>` | Laptop to CANPico | A new rate, from now; 0 for as fast as the bus takes them |
+| `K` | Laptop to CANPico | Keep-alive |
+| `END` | Laptop to CANPico | Stop |
+| `S <ms> <made> <queued> <sent> <skipped> <last µs> <rate> <controller status>` | CANPico to laptop | At the start, every 0.5 s, at each new rate and at the end |
+| `OFFLINE end`, `quiet`, `ecu` or `refused` | CANPico to laptop | As the replayer's; `refused` for a flood on `0x0CBE1101` alone |
+
+- **The queue is kept fed:** each pass of the board's loop reads the room in the FIFO queue
+  (`get_send_space`) and queues what is due: at a rate, the frames due since the rate was set;
+  in bursts, the burst every period; at the most, the room. What is due with no room is
+  *skipped*, so a rate past the bus's limit shows how far past.
+- **The rate reached is measured on the wire:** `sent` counts the controller's transmit events
+  (`recv_tx_events`, 9-byte records), and `last µs` is the latest one's timestamp on the
+  controller's clock (its clock at the start, before any). The laptop divides the frames sent by
+  the time between samples: once a second for Progress, and from the start of the last rate set
+  for the result. A ramp's steps are split at the board's own S line for each new rate.
+- **Frames are made in batches of 16** as 19-byte records for `CANFrame.from_bytes` (the
+  replayer's layout), patched in place by viper functions (MicroPython's native code with raw
+  pointers): 5 to 20 µs a frame, against up to 250 µs in plain MicroPython, which held random IDs
+  and data to about 2,000 frames a second (bench, 2026-12-17). One ID with fixed data is made once.
+  A counter is the frame's last bytes, up to 4, from 1, round again after 2³⁰ (or its width).
+  Random IDs and bytes come from `uos.urandom`, one call a batch.
+- **Never on the ECU's request ID:** a range or random IDs skip `0x0CBE1101` (29-bit), and the
+  board refuses a flood on it alone (`OFFLINE refused`) even if the laptop's check were
+  bypassed. The laptop refuses it first (`Plan.check`).
+- **The CANPico's own limit** (bench, 2026-12-17, 500 kbit/s): about 35 µs between frames on top
+  of the frame itself, so about 2,970 frames a second of 29-bit, 8-byte frames of zeros (about 89 %
+  of the bus with stuff bits), and 7,200 of 11-bit frames with no data.
+- **The car guard runs on the board** as in the replayer, from `./flood`, the app and scenarios
+  alike: any of the ECU's traffic takes it offline at once (`OFFLINE ecu`). Reading the receive
+  queue costs nothing measurable at the most (bench, 2026-12-17). It stops after 6 s with nothing
+  acknowledged on the command line, 2 s in the app and in scenarios.
+- **Offline at the end** as the other programs: `END`, Ctrl-C, or 2 s with nothing from the
+  laptop.
+
 ## Scenarios (`canpico/scenario.py`, under `./scenario`; CAP-19, #28)
 
 The format, the steps, the checks and the reports are in [scenarios.md](scenarios.md).
 
 - **No program of its own:** each step uploads the recorder (`listen`, `acknowledge`), the
-  replayer (`send`, from `create.build`) or the simulator (`simulate`), and the board goes
+  replayer (`send`, from `create.build`), the simulator (`simulate`) or the flood (`flood`; a
+  load is made a rate at the run's bitrate), and the board goes
   offline at the end of every step. `wait` leaves it offline.
 - **The car guard, again before each step that transmits:** 2 s with the recorder, listen-only;
   any of the ECU's traffic stops the run there (`ECU_SEEN`). During the step, the board's own
@@ -287,7 +336,8 @@ The format, the steps, the checks and the reports are in [scenarios.md](scenario
   there, and the rest are *not run*.
 - **Counts:** a listening step's come from a `Monitor` fed by the recorder (frames, IDs, error
   events, missed frames, the ECU's frames, by ID) and the board's last status line (TEC, REC); a
-  send step's from the replayer's result; a simulate step's from the simulator's.
+  send step's from the replayer's result; a simulate step's from the simulator's; a flood step's
+  from the flood's, its `rate` the rate reached.
 - **In the app** (`connection.run_scenario`), a scenario is one job in the worker thread: the
   header follows its steps, Stop or *Stop scenario* end it, and afterwards the board listens
   again in the mode it had (or stays offline after a fault or Stop). The reports are written by

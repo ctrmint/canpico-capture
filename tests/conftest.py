@@ -17,6 +17,7 @@ from canpico import board  # noqa: E402
 from test_capture import FakeCANPico  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
 from test_simulator import FakeSim  # noqa: E402
+from test_flood import FakeFlood  # noqa: E402
 
 
 class NoRealPort(serial.SerialException):
@@ -34,8 +35,8 @@ def no_real_ports(monkeypatch, tmp_path):
 
 
 class FakeBoard:
-    """One port: the recorder's fake until the replayer's or the simulator's program arrives, then
-    that one's."""
+    """One port: the recorder's fake until the replayer's, the simulator's or the flood's program
+    arrives, then that one's."""
     last = None
 
     def __init__(self, *args, **kwargs):
@@ -47,7 +48,8 @@ class FakeBoard:
         if isinstance(self.dev, FakeCANPico) and b.endswith(b"\x04") and b"CANFrame.from_bytes" in b:
             old, (args, kwargs) = self.dev, self._args
             old.close()
-            self.dev = (FakeSim if b"REQ = 0x0CBE1101" in b else FakeReplayer)(*args, **kwargs)
+            self.dev = (FakeFlood if b"\nFILL = " in b else FakeSim if b"REQ = 0x0CBE1101" in b
+                        else FakeReplayer)(*args, **kwargs)
             self.dev.written = old.written
         return self.dev.write(b)
 
@@ -68,5 +70,7 @@ def fake(monkeypatch):
     FakeReplayer.deaf, FakeReplayer.on_line, FakeReplayer.offline_after = False, None, None
     FakeReplayer.last = None
     FakeSim.stuck, FakeSim.offline_after, FakeSim.last = False, None, None
+    FakeFlood.acked, FakeFlood.offline_after, FakeFlood.last, FakeFlood.bus_fps = True, None, None, 3000
     yield FakeCANPico
     FakeCANPico.on_read = FakeReplayer.on_line = FakeReplayer.offline_after = FakeSim.offline_after = None
+    FakeFlood.offline_after = None

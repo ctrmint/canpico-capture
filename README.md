@@ -6,7 +6,7 @@ USB. It is **listen-only by default**: the CANPico never drives the bus.
 It was built for the Caterham CAN Logger Display project, to give:
 - **an independent view of the car's bus:** what the ECU, Easimap and the dash actually send;
 - **bench tests of the dash:** recording what it sends, without a commercial USB-CAN adapter;
-- **bench traffic:** `./replay` plays a recording back into a dash or a CAN node, and `./simulate` acts as the ECU, answering its read requests. Both transmit, so they're **bench only**.
+- **bench traffic:** `./replay` plays a recording back into a dash or a CAN node, `./simulate` acts as the ECU, answering its read requests, and `./flood` loads the bus up to its limit. All three transmit, so they're **bench only**.
 
 Wireshark opens the files, and the Caterham ECU skills' `mbetool` reads them:
 `can-summary`, `decode-can` and `easimap-trace`.
@@ -37,9 +37,9 @@ make venv                                   # once: a local Python with pyserial
 ## The desktop app
 
 `./canpico-app` watches, records and replays a bus in a window, makes up frames, simulates
-the ECU and runs test scenarios, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
+the ECU, floods the bus and runs test scenarios, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
 listen-only, and the header always shows whether the CANPico is listening, acknowledging or
-transmitting. Replaying, sending and simulating need bench mode, armed for each connection. On the ECU's request ID, only read
+transmitting. Replaying, sending, simulating and flooding need bench mode, armed for each connection. On the ECU's request ID, only read
 requests are ever sent. Details are in
 [docs/using-it.md](docs/using-it.md#the-desktop-app).
 
@@ -67,6 +67,20 @@ variables caterham-can-node polls (its `tools/ecu_sim.py` calls this). It refuse
 `--bench`, goes offline at once if another ECU's traffic appears, and leaves the CANPico offline.
 Details are in [docs/using-it.md](docs/using-it.md#a-simulated-ecu-bench-only).
 
+## A flood (bench only)
+
+```bash
+./flood --bench --id 18FF0001 --data 21 --max --seconds 10           # as fast as the bus takes them
+./flood --bench --id 18FF0001 --data 21 --ramp 500:3500:500          # a ramp of rates, 5 s each
+./flood --bench --random-ids 100-1FF --data 21 --fill random --load 50
+```
+
+The board makes the frames itself: one ID, a range in turn or random IDs; leading bytes, then
+zeros, a counter or random bytes; at a rate, a bus load, in bursts or as fast as the bus takes
+them. The rate reached is measured from the board's own transmit times. Nothing is ever sent on
+the ECU's request ID. It refuses to run without `--bench` and leaves the CANPico offline. Details
+are in [docs/using-it.md](docs/using-it.md#a-flood-bench-only).
+
 ## Test scenarios
 
 ```bash
@@ -74,7 +88,7 @@ Details are in [docs/using-it.md](docs/using-it.md#a-simulated-ecu-bench-only).
 ./scenario run --bench scenarios/acknowledged.scenario
 ```
 
-Text files of steps that listen, acknowledge, send made-up frames or simulate the ECU, with checks
+Text files of steps that listen, acknowledge, send made-up frames, simulate the ECU or flood the bus, with checks
 on what each counts, and a Markdown and a JSON report of every run. Made-up data only. One that
 transmits needs `--bench` (or bench mode in the app). Details are in
 [docs/scenarios.md](docs/scenarios.md).
@@ -91,7 +105,7 @@ transmits needs `--bench` (or bench mode in the app). Details are in
 
 | Document | What's in it |
 |---|---|
-| [docs/using-it.md](docs/using-it.md) | Connecting on the bench and the car, termination (JP1), recording, replaying and simulating the ECU on the bench, checking a capture, troubleshooting |
+| [docs/using-it.md](docs/using-it.md) | Connecting on the bench and the car, termination (JP1), recording, replaying, simulating the ECU and flooding on the bench, checking a capture, troubleshooting |
 | [docs/scenarios.md](docs/scenarios.md) | Test scenarios: the format, the starter set, the reports |
 | [docs/architecture.md](docs/architecture.md) | How it works: the recorder on the CANPico, the line protocol, the pcap format, timestamps |
 | [docs/requirements.md](docs/requirements.md) | The requirements, with IDs |

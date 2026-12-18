@@ -1,5 +1,5 @@
-"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-15, CAP-16, CAP-19): listening, replay,
-simulator and scenario sessions run one after another in a worker thread, never the UI's; arming
+"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-15, CAP-16, CAP-17, CAP-19): listening, replay,
+simulator, flood and scenario sessions run one after another in a worker thread, never the UI's; arming
 and the car guard before anything transmits; Stop; and always offline at the end.
 
 It needs no GTK. post(fn, *args) runs fn where the UI wants it (the app passes GLib.idle_add);
@@ -11,6 +11,7 @@ the listener's methods are called through it:
 - event(event): the session's events (canpico.recorder's Started, Progress, RecordingStarted,
   RecordingStopped, RecordingFailed; for a replay, ReplayStarted, canpico.replayer's Progress,
   and ReplayEnded; for the simulator, SimStarted, canpico.simulator's Progress, and SimEnded;
+  for a flood, FloodStarted, canpico.flood's Started, Progress and StepEnded, and FloodEnded;
   for a scenario, ScenarioStarted, canpico.scenario's events, and ScenarioEnded);
 - armed(armed): bench mode armed or disarmed.
 """
@@ -20,7 +21,7 @@ import itertools
 import threading
 from dataclasses import dataclass
 
-from . import ecu, recorder, replayer, simulator
+from . import ecu, flood, recorder, replayer, simulator
 from . import scenario as scenarios
 from .board import BoardError
 from .monitor import Monitor
@@ -30,7 +31,7 @@ from .stopping import Stop
 STATE_NAMES = {"offline": "Offline", "starting": "Starting", "listen": "Listen only", "ack": "Acknowledging",
                "transmitting": "Transmitting", "idle": "Idle", "stopping": "Stopping"}
 STEP_STATES = {"listen": "listen", "acknowledge": "ack", "send": "transmitting", "simulate": "transmitting",
-               "wait": "idle"}
+               "flood": "transmitting", "wait": "idle"}
 _ids = itertools.count(1)
 
 
@@ -82,6 +83,29 @@ class SimEnded:
 
 
 @dataclass
+class FloodJob:
+    """A flood (CAP-17): frames made on the board, at a rate, in bursts, as fast as the bus takes
+    them, or a ramp of rates."""
+    plan: flood.Plan
+    seconds: float | None = None       # None: until stopped (a ramp: its own length)
+    ramp: list | None = None           # rates, frames a second
+    step_seconds: float = 5.0
+    what: str = "Flood"
+    session: flood.Flood | None = None  # while it runs: for a new rate
+
+
+@dataclass
+class FloodStarted:
+    job: FloodJob
+
+
+@dataclass
+class FloodEnded:
+    job: FloodJob
+    result: flood.Result
+
+
+@dataclass
 class ScenarioJob:
     """A test scenario (CAP-19): its steps in turn, then its report in folder."""
     scenario: scenarios.Scenario
@@ -103,7 +127,7 @@ class ScenarioEnded:
     error: str | None = None           # why they couldn't
 
 
-NO_ACK = LISTEN            # seconds with nothing acknowledged before a replay or the simulator stops
+NO_ACK = LISTEN            # seconds with nothing acknowledged before a replay, the simulator or a flood stops
 
 
 class Listener:
@@ -260,6 +284,28 @@ class Connection:
             self.beaconing = False
         self._switch(("simulate", job))
 
+    def flood(self, job):
+        """Flood the bus (a FloodJob) until its time is up, end_replay() or Stop, then go back to
+        listening. Refused and guarded as replay() is."""
+        if not self.connected:
+            raise Refused("Not connected")
+        self.arming.check(self.id)
+        if self.session is not None and self.session.recording is not None:
+            raise Refused("Recording")
+        if self.job_word:
+            raise Refused(self.job_word)
+        job.plan.check()
+        self.guard.check_start()
+        if self.beaconing:
+            self.beaconing = False
+        self._switch(("flood", job))
+
+    def flood_rate(self, rate):
+        """A new rate for the flood running, frames a second."""
+        job = self._job
+        if isinstance(job, FloodJob) and job.session is not None:
+            job.session.set_rate(rate)
+
     def run_scenario(self, job):
         """Run a scenario (a ScenarioJob), write its report, then go back to listening. One that
         transmits is refused as replay() is, and each of its steps that transmits is guarded the
@@ -301,17 +347,21 @@ class Connection:
         return isinstance(self._job, SimJob)
 
     @property
+    def flooding(self):
+        return isinstance(self._job, FloodJob)
+
+    @property
     def scenario_running(self):
         return isinstance(self._job, ScenarioJob)
 
     @property
     def job_word(self):
-        """Replaying, Simulating, Running a scenario, or None: why something else is refused."""
-        return ("Replaying" if self.replaying else "Simulating" if self.simulating
+        """Replaying, Simulating, Flooding, Running a scenario, or None: why something else is refused."""
+        return ("Replaying" if self.replaying else "Simulating" if self.simulating else "Flooding" if self.flooding
                 else "Running a scenario" if self.scenario_running else None)
 
     def end_replay(self):
-        """Stop a replay, the simulator or a scenario and go back to listening (Stop goes offline)."""
+        """Stop a replay, the simulator, a flood or a scenario and go back to listening (Stop goes offline)."""
         if self._job is not None and self.connected:
             self._switch((self.mode, False))
 
@@ -381,8 +431,8 @@ class Connection:
                         break
                     self._session_stop = Stop()
                 mode, beacon = nxt
-                if mode in ("replay", "simulate", "scenario"):
-                    reason, carry_on = {"replay": self._replay, "simulate": self._simulate,
+                if mode in ("replay", "simulate", "flood", "scenario"):
+                    reason, carry_on = {"replay": self._replay, "simulate": self._simulate, "flood": self._flood,
                                         "scenario": self._scenario}[mode](beacon)
                     if carry_on:
                         continue
@@ -481,6 +531,30 @@ class Connection:
             self._job = None
         return self._after(result, SimEnded(job, result))
 
+    def _flood(self, job):
+        """Run a flood: as _replay."""
+        self._job = job
+        self.monitor.not_listening()
+        self.state = "transmitting"
+        self.post(self.listener.state, "transmitting", None)
+        self.post(self.listener.event, FloodStarted(job))
+
+        def progress(e):
+            if isinstance(e, flood.Progress) and e.status:
+                self.monitor.status_line(e.status)
+            self.post(self.listener.event, e)
+        session = flood.Flood(self.port, job.plan, bitrate=self.bitrate, stop=self._session_stop, on_event=progress,
+                              guard=True, no_ack=NO_ACK)
+        job.session = session
+        try:
+            result = session.run(seconds=job.seconds, ramp=job.ramp, step_seconds=job.step_seconds)
+        except BoardError as e:
+            return str(e), False
+        finally:
+            job.session = None
+            self._job = None
+        return self._after(result, FloodEnded(job, result))
+
     def _scenario(self, job):
         """Run a scenario, write its report: then as _replay. A failed check isn't a fault: it goes
         back to listening; a fault (a step that couldn't run, or the board not saying offline)
@@ -537,7 +611,7 @@ class Connection:
         return None, True
 
     def _after(self, result, ended):
-        """After a replay or the simulator: (reason, carry on)."""
+        """After a replay, the simulator or a flood: (reason, carry on)."""
         self.last_result = result
         if result.state.get("status"):
             self.monitor.status_line(result.state["status"])
