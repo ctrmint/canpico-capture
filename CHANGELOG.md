@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.0 (2026-12-18)
+
+The desktop app (#14, ADR 0003): ten pages over one core library, with the bench tools also as commands.
 
 - **On the desktop (#40):** `make install-app` puts CANPico in GNOME's app grid with its own icon,
   still run from the clone; `make uninstall-app` takes it away. About gives the clone's version
