@@ -58,6 +58,16 @@ class App(Adw.Application):
         css.load_from_path(str(Path(__file__).with_name("style.css")))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        # The panel follows GNOME's light and dark styles: this stylesheet's dark rules follow
+        # libadwaita's choice, as its own stylesheets do (#46).
+        style = Adw.StyleManager.get_default()
+
+        def scheme(*_):
+            css.set_property("prefers-color-scheme", Gtk.InterfaceColorScheme.DARK if style.get_dark()
+                             else Gtk.InterfaceColorScheme.LIGHT)
+        style.connect("notify::dark", scheme)
+        scheme()
+        self.css = css
         # The icon from the clone, installed or not (#40).
         Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(str(desktop.ICONS))
         Gtk.Window.set_default_icon_name(APP_ID)

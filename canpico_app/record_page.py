@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from .columns import Columns
+from .instrument import Readout, Screen, StateLine, action, run_button
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from canpico import ecu, recorder, recording, safety
@@ -82,20 +83,26 @@ class RecordPage(Columns):
             trig.add(r)
         self.left.append(trig)
 
-        self.button = Gtk.Button(label="Record", halign=Gtk.Align.CENTER, width_request=200,
-                                 tooltip_text="Record or stop (Ctrl+R)")
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Record", "Record or stop (Ctrl+R)")
         self.button.connect("clicked", lambda _b: self.toggle())
-        self.right.append(self.button)
-        now = Adw.PreferencesGroup(title="Recording")
-        self.state_row = Adw.ActionRow(title="Idle", subtitle="–")
-        self.state_row.set_subtitle_lines(1)
-        now.add(self.state_row)
+        box, self.interlock = action(self.button)
+        self.right.append(box)
+        screen = Screen("Recording")
+        self.state_row = StateLine("Idle", "–", lines=1)
+        screen.append(self.state_row)
+        figures = Gtk.Grid(column_spacing=18, column_homogeneous=True)
+        self.frames = Readout("Frames", "", 9)
+        self.size = Readout("Size", "kB", 7)
+        self.markers = Readout("Markers", "", 5)
+        for i, r in enumerate((self.frames, self.size, self.markers)):
+            figures.attach(r, i, 0, 1, 1)
+        screen.append(figures)
+        self.right.append(screen)
+        marks = Adw.PreferencesGroup()
         self.note = Adw.EntryRow(title="Marker note", show_apply_button=True)
         self.note.connect("apply", lambda _e: self.mark())
-        now.add(self.note)
-        self.right.append(now)
+        marks.add(self.note)
+        self.right.append(marks)
 
         done = Adw.PreferencesGroup(title="Last recording")
         self.done_files = Adw.ActionRow(title="Files", subtitle="–")
@@ -213,14 +220,27 @@ class RecordPage(Columns):
             self.state_row.set_subtitle(rec.trigger.describe())
         else:
             self.state_row.set_title("Recording")
-            name = os.path.basename(st["files"][-1]) if st["files"] else ""
-            marks = f"{st['markers']} marker" + ("" if st["markers"] == 1 else "s")
-            self.state_row.set_subtitle(f"{st['frames']} frames, {size_text(st['bytes'])}, {marks}  {name}")
+            self.state_row.set_subtitle(os.path.basename(st["files"][-1]) if st["files"] else "–")
+            self.show_figures(st)
+
+    def show_figures(self, st=None):
+        if st is None:
+            for r in (self.frames, self.size, self.markers):
+                r.set("–")
+            return
+        self.frames.set(f"{st['frames']:,}")
+        number, unit = size_text(st["bytes"]).split()
+        self.size.set(number)
+        self.size.set_unit(unit)
+        self.markers.set(f"{st['markers']}")
 
     def update(self, conn):
         on = (conn is not None and conn.connected and conn.state in ("listen", "ack", "transmitting")
               and conn.job is None)
         recording_now = self.current is not None
+        self.interlock.show(None if on or recording_now else
+                            "Not connected" if conn is None or not conn.connected else
+                            conn.job_word or {"starting": "Starting", "stopping": "Stopping"}.get(conn.state, "Busy"))
         self.button.set_label("Stop recording" if recording_now else "Record")
         for c in ("suggested-action", "destructive-action"):
             self.button.remove_css_class(c)
@@ -240,6 +260,7 @@ class RecordPage(Columns):
         if not recording_now:
             self.state_row.set_title("Idle")
             self.state_row.set_subtitle("–")
+            self.show_figures()
         have = self.last is not None and bool(self.last.stats()["files"])
         self.done_group.set_sensitive(self.last is not None)
         self.wireshark.set_sensitive(have and shutil.which("wireshark") is not None)

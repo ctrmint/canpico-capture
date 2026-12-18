@@ -12,6 +12,7 @@ from canpico import boundary, connection, safety, scenario
 
 from . import record_page
 from .columns import Columns
+from .instrument import Lamp, Screen, StateLine, action, run_button, why_not
 from .record_page import inside_repo
 
 WORD = {"passed": "Passed", "failed": "Failed", "stopped": "Stopped"}
@@ -81,23 +82,24 @@ class ScenariosPage(Columns):
         reports.add(self.report_row)
         self.left.append(reports)
 
-        self.button = Gtk.Button(label="Run", halign=Gtk.Align.CENTER, width_request=200,
-                                 tooltip_text="Run the scenario's steps")
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Run", "Run the scenario's steps")
         self.button.connect("clicked", lambda _b: self.toggle())
-        self.right.append(self.button)
+        box, self.interlock = action(self.button)
+        self.right.append(box)
 
-        about = Adw.PreferencesGroup(title="Scenario")
-        self.state_row = Adw.ActionRow(title="Ready", subtitle="–")
-        self.state_row.set_subtitle_lines(2)
+        screen = Screen("Scenario")
+        self.state_row = StateLine("Ready", "–", lines=2)
+        screen.append(self.state_row)
+        self.right.append(screen)
+
+        about = Adw.PreferencesGroup(title="Details")
         self.needs_row = Adw.ActionRow(title="Needs", subtitle="–")
         self.needs_row.set_subtitle_lines(3)
         self.mode_row = Adw.ActionRow(title="Device mode", subtitle="–")
         self.kind_row = Adw.ActionRow(title="Listens only", subtitle="–")
         self.kind_icon = Gtk.Image(icon_name="dialog-warning-symbolic")
         self.kind_row.add_prefix(self.kind_icon)
-        for r in (self.state_row, self.needs_row, self.mode_row, self.kind_row):
+        for r in (self.needs_row, self.mode_row, self.kind_row):
             about.add(r)
         self.right.append(about)
 
@@ -124,7 +126,9 @@ class ScenariosPage(Columns):
                                 subtitle=GLib.markup_escape_text(os.path.basename(p) if ok else str(sc)))
             row.set_subtitle_lines(2)
             if ok and sc.transmits:
-                row.add_suffix(Gtk.Image(icon_name="network-transmit-symbolic", tooltip_text="Transmits: bench only"))
+                tag = Gtk.Label(label="TX", valign=Gtk.Align.CENTER, tooltip_text="Transmits: bench only")
+                tag.add_css_class("tx-tag")
+                row.add_suffix(tag)
             row.set_sensitive(ok)
             self.list.append(row)
         paths = [p for p, _ in self.items]
@@ -168,9 +172,10 @@ class ScenariosPage(Columns):
             row = Adw.ActionRow(title=GLib.markup_escape_text(f"{i}. {st.describe()}"),
                                 subtitle=GLib.markup_escape_text(checks_text(st)))
             row.set_subtitle_lines(3)
-            label = Gtk.Label(label="–", width_chars=10, xalign=1)
-            row.add_suffix(label)
-            row.result = label
+            lamp = Lamp("–", mono=True)
+            lamp.word.set_width_chars(9)
+            row.add_suffix(lamp)
+            row.lamp, row.result = lamp, lamp.word
             self.steps.add(row)
             self.step_rows.append(row)
         self.update(self.win.conn)
@@ -184,6 +189,7 @@ class ScenariosPage(Columns):
             row.result.remove_css_class(c)
         if css:
             row.result.add_css_class(css)
+        row.lamp.set_state({"success": "good", "error": "bad", "accent": "warn"}.get(css, "off"))
         if subtitle is not None:
             row.set_subtitle(GLib.markup_escape_text(subtitle))
 
@@ -316,6 +322,9 @@ class ScenariosPage(Columns):
         can_start = (on and not busy and conn.state in ("listen", "ack") and sc is not None
                      and (armed or not sc.transmits))
         self.button.set_sensitive(self.running or bool(can_start))
+        self.interlock.show(None if self.running or can_start else
+                            "No scenario" if sc is None and on else
+                            why_not(conn, transmits=sc is not None and sc.transmits) or "Busy")
         for w in (self.list, self.open_button, self.choose_button):
             w.set_sensitive(not self.running)
         self.open_report.set_sensitive(self.last_paths is not None)

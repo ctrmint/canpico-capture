@@ -13,6 +13,7 @@ from canpico import connection, create, flood, safety
 from canpico.monitor import parse_status
 
 from .columns import Columns
+from .instrument import Screen, StateLine, action, run_button, why_not
 from .replay_page import end_text
 from .simulate_page import Rows
 
@@ -87,21 +88,15 @@ class FloodPage(Columns):
         self.rate.connect("notify::value", lambda *_: self._rate_changed())
         self.load.connect("notify::value", lambda *_: self._rate_changed())
 
-        self.button = Gtk.Button(label="Flood", halign=Gtk.Align.CENTER, width_request=200,
-                                 tooltip_text="Send made-up frames as set")
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Flood", "Send made-up frames as set")
         self.button.connect("clicked", lambda _b: self.toggle())
-        self.right.append(self.button)
+        box, self.interlock = action(self.button)
+        self.right.append(box)
 
-        now = Adw.PreferencesGroup(title="Flood")
-        self.state_row = Adw.ActionRow(title="Idle", subtitle="–")
-        self.state_row.set_subtitle_lines(2)
-        now.add(self.state_row)
-        self.counts = Rows(now, COUNTS)
-        bench = Adw.ActionRow(title="Bench only", subtitle="Transmits as fast as it's set to")
-        bench.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
-        now.add(bench)
+        now = Screen("Flood", tag="Bench only", tag_tip="Transmits as fast as it's set to")
+        self.state_row = StateLine("Idle", "–", lines=2)
+        now.append(self.state_row)
+        self.counts = Rows(now, COUNTS, columns=4)
         self.right.append(now)
 
         self.ramp_group = Adw.PreferencesGroup(title="Ramp steps")
@@ -279,6 +274,8 @@ class FloodPage(Columns):
         p, _, _ = self.checked()
         can_start = armed and not busy and conn.state in ("listen", "ack") and p is not None
         self.button.set_sensitive(self.running or bool(can_start))
+        self.interlock.show(None if self.running or can_start else why_not(conn) or (
+            "Check the settings" if p is None else "Busy"))
         pace = PACES[self.pace.get_selected()]
         idle = not self.running
         for w in (self.pick, self.first, self.lead, self.fill, self.dlc, self.pace, self.seconds):

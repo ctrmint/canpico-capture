@@ -90,7 +90,7 @@
 9. **The program's UI rules apply:**
    - a static layout: fixed slots, greyed out rather than hidden;
    - sparse text: titles and short status words, with the detail in the docs;
-   - GNOME's light and dark styles;
+   - GNOME's light and dark styles (amended by ADR 0004: live data on dark screens in both);
    - keyboard shortcuts.
 10. **Built in phases,** each its own issue and PR (#14), and released as canpico-capture 2.0.
 

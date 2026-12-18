@@ -5,13 +5,93 @@ from __future__ import annotations
 import os
 import threading
 
-from .columns import Columns
+import cairo
 from gi.repository import Adw, GLib, Gtk
+
+from .columns import Columns
+from .instrument import Screen, action, run_button
 
 from canpico import board, safety
 
 BITRATES = (125000, 250000, 500000, 1000000)
 MODES = ("listen", "ack")
+CAN_H, CAN_L = (0.96, 0.83, 0.18), (0.2, 0.82, 0.48)     # as in the app's icon: CAN-H yellow, CAN-L green
+INK, DIM = (0.835, 0.886, 0.898), (0.49, 0.588, 0.612)
+WIRING = (("CAN-H", "OBD pin 6"), ("CAN-L", "OBD pin 14"), ("Terminator", "JP1 on the CANPico"),
+          ("Termination", "Pins 6 to 14, ignition off: about 60 Ω means both ends are terminated"))
+
+
+class Plug(Gtk.DrawingArea):
+    """The OBD-II plug seen from its pins, the wide row on top: pins 8 to 1, then 16 to 9, with
+    CAN-H (6) and CAN-L (14) lit and named. The mirror image of the car's socket."""
+
+    def __init__(self):
+        super().__init__(content_height=176, hexpand=True)
+        self.set_draw_func(self._draw)
+        self.update_property([Gtk.AccessibleProperty.LABEL],
+                             ["The plug seen from its pins: CAN-H on pin 6, 3rd from the left on the wide row; "
+                              "CAN-L on pin 14, below it"])
+
+    PITCH, R, TOP, DEPTH = 36, 11.5, 38, 94
+
+    def body(self, w):
+        """The plug's left edge and width at the wide row."""
+        width = self.PITCH * 8 + 28
+        return (w - width) / 2, width
+
+    def centre(self, pin, w):
+        """Where a pin is drawn: the wide row is 8 to 1 from the left, the other row 16 to 9."""
+        x0, _ = self.body(w)
+        row = 0 if pin <= 8 else 1
+        i = (8 - pin) if row == 0 else (16 - pin)
+        return x0 + 14 + self.PITCH / 2 + i * self.PITCH, self.TOP + (28 if row == 0 else 66)
+
+    def _draw(self, _area, cr, w, h):
+        r = self.R
+        x0, width = self.body(w)
+        y0, depth = self.TOP, self.DEPTH
+        inset = self.PITCH * 0.6
+        cr.set_line_width(1.5)
+        cr.set_source_rgba(*DIM, 0.8)
+        cr.move_to(x0 + 6, y0)
+        cr.line_to(x0 + width - 6, y0)
+        cr.line_to(x0 + width - inset, y0 + depth)
+        cr.line_to(x0 + inset, y0 + depth)
+        cr.close_path()
+        cr.stroke()
+        cr.select_font_face("Adwaita Mono", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(10.5)
+        for pin in range(1, 17):
+            x, y = self.centre(pin, w)
+            lit = CAN_H if pin == 6 else CAN_L if pin == 14 else None
+            cr.new_sub_path()
+            cr.arc(x, y, r, 0, 6.2832)
+            if lit:
+                cr.set_source_rgb(*lit)
+                cr.fill()
+                cr.set_source_rgb(0.06, 0.1, 0.12)
+            else:
+                cr.set_source_rgba(*DIM, 0.7)
+                cr.stroke()
+                cr.set_source_rgba(*DIM, 1)
+            text = str(pin)
+            ext = cr.text_extents(text)
+            cr.move_to(x - ext.x_advance / 2, y + 3.8)
+            cr.show_text(text)
+            cr.new_path()
+        cr.set_font_size(11)
+        for text, colour, pin, ly in (("CAN-H", CAN_H, 6, y0 - 14), ("CAN-L", CAN_L, 14, y0 + depth + 26)):
+            x, y = self.centre(pin, w)
+            y = y - r if pin == 6 else y + r
+            cr.new_path()
+            cr.set_source_rgb(*colour)
+            cr.set_line_width(1)
+            cr.move_to(round(x) + 0.5, y)
+            cr.line_to(round(x) + 0.5, ly + (4 if ly < y else -14))
+            cr.stroke()
+            cr.set_source_rgb(*INK)
+            cr.move_to(x + 6, ly)
+            cr.show_text(text)
 
 
 def row(title, subtitle=""):
@@ -56,22 +136,23 @@ class ConnectPage(Columns):
             bus.add(r)
         self.left.append(bus)
 
-        act = Adw.PreferencesGroup()
-        self.button = Gtk.Button(label="Connect", halign=Gtk.Align.CENTER, width_request=180)
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Connect", "Connect listen-only (Ctrl+Return)")
         self.button.connect("clicked", self._clicked)
-        act.add(self.button)
-        self.left.append(act)
+        box, self.interlock = action(self.button)
+        self.left.append(box)
 
-        wiring = Adw.PreferencesGroup(title="Wiring")
-        for title, sub in (("CAN-H", "OBD pin 6"), ("CAN-L", "OBD pin 14"),
-                           ("The plug", "Seen from its pins, wide row on top: pin 6 is 3rd from the left, "
-                                        "pin 14 below it"),
-                           ("Terminator", "JP1 on the CANPico"),
-                           ("Termination", "Pins 6 to 14, ignition off: about 60 Ω means both ends "
-                                               "are terminated")):
-            wiring.add(row(title, sub))
+        wiring = Screen("Wiring", tag="Plug seen from its pins", spacing=10)
+        wiring.tag.remove_css_class("screen-tag")
+        wiring.tag.add_css_class("dim-label")
+        wiring.append(Plug())
+        facts = Gtk.Grid(column_spacing=16, row_spacing=6)
+        for i, (title, sub) in enumerate(WIRING):
+            name = Gtk.Label(label=title, xalign=0, yalign=0)
+            name.add_css_class("readout-caption")
+            fact = Gtk.Label(label=sub, xalign=0, wrap=True, hexpand=True)
+            facts.attach(name, 0, i, 1, 1)
+            facts.attach(fact, 1, i, 1, 1)
+        wiring.append(facts)
         self.right.append(wiring)
         self.scan()
 
@@ -177,6 +258,8 @@ class ConnectPage(Columns):
                 self.button.remove_css_class(c)
             self.button.add_css_class("destructive-action" if on else "suggested-action")
             self.button.set_sensitive(not stopping and (on or (self.port is not None and not self._probing)))
+            self.interlock.show(None if on or (self.port is not None and not self._probing) else
+                                "No CANPico found" if self.port is None else "Reading the board")
             self.bitrate.set_sensitive(not on)
             self.list.set_sensitive(not on)
             recording = on and conn.session is not None and conn.session.recording is not None

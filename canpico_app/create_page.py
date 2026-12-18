@@ -11,6 +11,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 from canpico import connection, create, ecu, replayer, safety
 
 from .columns import Columns
+from .instrument import Screen, StateLine, action, run_button, why_not
 from .record_page import default_folder, inside_repo
 from .replay_page import Counts, end_text, id_text
 
@@ -88,22 +89,21 @@ class CreatePage(Columns):
             run.add(r)
         self.right.append(run)
 
-        buttons = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
-        self.write_button = Gtk.Button(label="Write recording…", width_request=180)
-        self.write_button.add_css_class("pill")
+        buttons = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+        self.write_button = Gtk.Button(label="Write recording…", width_request=180, valign=Gtk.Align.START)
+        self.write_button.add_css_class("run-button")
         self.write_button.connect("clicked", self._choose_file)
-        self.send = Gtk.Button(label="Send", width_request=180, tooltip_text="Transmit the made-up frames")
-        self.send.add_css_class("pill")
-        self.send.add_css_class("suggested-action")
+        self.send = run_button("Send", "Transmit the made-up frames")
+        self.send.set_size_request(180, -1)
         self.send.connect("clicked", lambda _b: self.toggle())
+        send_box, self.interlock = action(self.send)
         buttons.append(self.write_button)
-        buttons.append(self.send)
+        buttons.append(send_box)
         self.right.append(buttons)
 
-        now = Adw.PreferencesGroup(title="Sending")
-        self.state_row = Adw.ActionRow(title="Idle", subtitle="–")
-        self.state_row.set_subtitle_lines(2)
-        now.add(self.state_row)
+        now = Screen("Sending", tag="Bench only", tag_tip="Transmits the made-up frames")
+        self.state_row = StateLine("Idle", "–", lines=2)
+        now.append(self.state_row)
         self.counts = Counts(now)
         self.right.append(now)
 
@@ -301,7 +301,9 @@ class CreatePage(Columns):
         for c in ("suggested-action", "destructive-action"):
             self.send.remove_css_class(c)
         self.send.add_css_class("destructive-action" if self.running else "suggested-action")
-        self.send.set_sensitive(self.running or bool(armed and not busy and conn.state in ("listen", "ack")))
+        can_start = armed and not busy and conn.state in ("listen", "ack")
+        self.send.set_sensitive(self.running or bool(can_start))
+        self.interlock.show(None if self.running or can_start else why_not(conn) or "Busy")
         for w in (self.car, self.values, self.fid, self.fdata, self.fperiod, self.frame_list, self.length,
                   self.loop):
             w.set_sensitive(not self.running)
