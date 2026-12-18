@@ -103,6 +103,7 @@ class Monitor:
     def __init__(self, bitrate=500000, clock=time.time):
         self.lock = threading.Lock()
         self.clock = clock
+        self.heard = None          # a boundary.Listener, given every frame too (a scenario's Mode, #34)
         self.reset(bitrate)
 
     def reset(self, bitrate=None):
@@ -136,6 +137,8 @@ class Monitor:
 
     def frame(self, t, cid, ext, rtr, dlc, data):
         with self.lock:
+            if self.heard is not None:
+                self.heard.frame(t, cid, ext, data)
             masked = False
             if ext and cid == ecu.REQUEST_ID:
                 self.masker.request(data)

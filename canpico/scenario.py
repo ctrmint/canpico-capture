@@ -7,6 +7,7 @@ A scenario (docs/scenarios.md):
     Title: Made-up frames acknowledged
     About: 1,000 frames on a bench ID, 100 a second: all sent, none skipped.
     Needs: a CAN node acknowledging (LISTEN ACK)
+    Mode: LISTEN ACK
 
     listen 3 s
       expect heard = 0
@@ -14,6 +15,10 @@ A scenario (docs/scenarios.md):
       frame 18FF0001 21 00 00 00 00 00 00 00 every 10 ms
       expect sent = all
       expect skipped = 0
+
+Mode, the device's, adds its transmit boundary (CAP-20, #34; canpico/boundary.py) to every step
+that listens or transmits: frames heard from it outside what that mode allows fail the run, and
+are marked in the report.
 
 Made-up data only: no step reads a recording. Each step uses the core's own recorder, replayer,
 simulator or flood, with their guards on the board, and before each step that transmits the runner
@@ -31,7 +36,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import create, ecu, faults, flood, recorder, replayer, simulator
+from . import boundary, create, ecu, faults, flood, recorder, replayer, simulator
 from .board import BoardError
 from .monitor import Monitor, parse_status
 from .safety import ECU_SEEN, LISTEN
@@ -41,13 +46,14 @@ SUFFIX = ".scenario"
 FORMAT = 1                 # the JSON report's format
 MAX_SECONDS = 3600.0       # a step longer than an hour is a mistake
 NO_ACK = LISTEN            # seconds with nothing acknowledged before a transmitting step stops
-HEADER = ("title", "about", "needs")
+HEADER = ("title", "about", "needs", "mode")
 COUNTS = {                 # what each kind of step counts, for its checks, in report order
-    "listen": ("heard", "ids", "errors", "missed", "ecu", "tec", "rec"),
-    "acknowledge": ("heard", "ids", "errors", "missed", "ecu", "tec", "rec"),
-    "send": ("planned", "handed", "sent", "skipped", "late", "refused", "tec", "rec"),
-    "simulate": ("sent", "skipped", "answered", "unanswered", "dropped", "gap", "held", "faults", "tec", "rec"),
-    "flood": ("made", "sent", "skipped", "rate", "tec", "rec"),
+    "listen": ("heard", "ids", "errors", "missed", "ecu", "requests", "others", "tec", "rec"),
+    "acknowledge": ("heard", "ids", "errors", "missed", "ecu", "requests", "others", "tec", "rec"),
+    "send": ("planned", "handed", "sent", "skipped", "late", "refused", "requests", "others", "tec", "rec"),
+    "simulate": ("sent", "skipped", "answered", "unanswered", "dropped", "gap", "held", "faults", "requests", "others",
+                 "tec", "rec"),
+    "flood": ("made", "sent", "skipped", "rate", "requests", "others", "tec", "rec"),
     "wait": (),
 }
 TRANSMITTING = ("send", "simulate", "flood")
@@ -58,7 +64,8 @@ WORDS = {"heard": "frames heard", "ids": "IDs heard", "errors": "error events", 
          "handed": "handed over", "sent": "sent", "skipped": "skipped", "late": "late",
          "refused": "refused", "answered": "answered", "unanswered": "unanswered", "dropped": "dropped",
          "gap": "longest gap in a request, µs", "made": "frames made", "rate": "frames a second reached",
-         "held": "held back by faults", "faults": "faults made"}
+         "held": "held back by faults", "faults": "faults made", "requests": "frames of read requests heard",
+         "others": "other frames heard"}
 
 
 class Invalid(ValueError):
@@ -72,6 +79,7 @@ class Check:
     value: int | str           # a number, or "all" (a send step's planned frames)
     cid: tuple | None = None   # (id, extended): heard on this ID only
     line: int = 0
+    boundary: bool = False     # added by the Mode line: the device's transmit boundary (#34)
 
     def text(self):
         who = f" {id_text(self.cid)}" if self.cid else ""
@@ -139,6 +147,7 @@ class Scenario:
     steps: list
     text: str
     name: str = ""             # the file's name, without its folder
+    mode: str | None = None    # the device's: one of boundary.MODES (#34)
 
     @property
     def transmits(self):
@@ -389,7 +398,7 @@ def parse_step(words, line):
 def parse(text, name=""):
     """A Scenario from a scenario file's text. Raises Invalid, naming the line, for anything it
     can't read."""
-    head, steps = {}, []
+    head, steps, mode_line = {}, [], 0
     for n, raw in enumerate(text.splitlines(), 1):
         body = raw.split("#", 1)[0].rstrip()
         if not body.strip():
@@ -400,10 +409,16 @@ def parse(text, name=""):
         if m and not steps and not indented:
             key = m.group(1).lower()
             if key not in HEADER:
-                raise Invalid(f"Line {n}: no heading {m.group(1)}: Title, About, Needs")
+                raise Invalid(f"Line {n}: no heading {m.group(1)}: Title, About, Needs, Mode")
             if key in head:
                 raise Invalid(f"Line {n}: {m.group(1)} twice")
             head[key] = m.group(2).strip()
+            if key == "mode":
+                try:
+                    head[key] = boundary.mode(head[key])
+                except boundary.Invalid as e:
+                    raise Invalid(f"Line {n}: the Mode is the device's: {e}") from None
+                mode_line = n
             continue
         if indented:
             if not steps:
@@ -431,6 +446,12 @@ def parse(text, name=""):
         raise Invalid("No Title: line")
     if not steps:
         raise Invalid("No steps")
+    mode = head.get("mode")
+    for st in steps if mode else ():
+        if mode == "LISTEN" and st.transmits:
+            raise Invalid(f"Line {st.line}: a device in LISTEN acknowledges nothing: nothing can be sent to it")
+        if st.kind != "wait":
+            st.checks += [Check(name, op, v, line=mode_line, boundary=True) for name, op, v in boundary.checks(mode)]
     for st in steps:
         if st.kind == "send" and not st.frames:
             raise Invalid(f"Line {st.line}: a send step needs a frame line")
@@ -455,7 +476,7 @@ def parse(text, name=""):
                 st.plan.check()
             except flood.Invalid as e:
                 raise Invalid(f"Line {st.line}: {e}") from None
-    return Scenario(head["title"], head.get("about", ""), head.get("needs", ""), steps, text, name)
+    return Scenario(head["title"], head.get("about", ""), head.get("needs", ""), steps, text, name, mode)
 
 
 def load(path):
@@ -493,6 +514,7 @@ class Outcome:
     failed: bool = False       # a fault: the run stops
     guard: dict | None = None  # the 2 s of listening before it: heard, ecu
     stopped: bool = False      # cut short by a stop: neither passed nor failed
+    outside: list = field(default_factory=list)   # boundary.Heard: frames outside the Mode's boundary, marked
 
     @property
     def passed(self):
@@ -561,10 +583,12 @@ class Report:
                          guard=o.guard,
                          counts={k: v for k, v in o.counts.items()},
                          checks=[{"check": c.text(), "count": c.name, "id": id_text(c.cid) if c.cid else None,
-                                  "op": c.op, "wanted": w, "got": g, "passed": p} for c, w, g, p in o.checks])
+                                  "op": c.op, "wanted": w, "got": g, "passed": p, "boundary": c.boundary}
+                                 for c, w, g, p in o.checks],
+                         outside=[h.to_dict() for h in o.outside])
             steps.append(d)
         return {"format": FORMAT, "result": self.result, "why": self.why,
-                "scenario": {"title": sc.title, "about": sc.about, "needs": sc.needs, "file": sc.name,
+                "scenario": {"title": sc.title, "about": sc.about, "needs": sc.needs, "mode": sc.mode, "file": sc.name,
                              "sha256": sc.digest},
                 "started": utc(self.started), "ended": utc(self.ended), "seconds": round(self.ended - self.started, 3),
                 "bitrate": self.bitrate, "firmware": self.firmware, "canpico_capture": self.version, "steps": steps}
@@ -580,6 +604,8 @@ class Report:
             out += [f"- **About:** {sc.about}"]
         if sc.needs:
             out += [f"- **Needs:** {sc.needs}"]
+        if sc.mode:
+            out += [f"- **The device's mode:** {sc.mode}, so it may send {boundary.allowed(sc.mode)}"]
         out += [f"- **Run:** {utc(self.started)} to {utc(self.ended)} ({self.ended - self.started:.1f} s), "
                 f"at {self.bitrate // 1000} kbit/s",
                 f"- **CANPico:** {self.firmware or 'not known'}",
@@ -597,8 +623,12 @@ class Report:
             if o.checks:
                 out += ["| Check | Wanted | Got | |", "|---|---|---|---|"]
                 for c, w, g, p in o.checks:
-                    name = WORDS[c.name] + (f" on {id_text(c.cid)}" if c.cid else "")
+                    name = WORDS[c.name] + (f" on {id_text(c.cid)}" if c.cid else "") + (
+                        f" (in {sc.mode})" if c.boundary else "")
                     out.append(f"| {name} | {c.op} {w} | {'–' if g is None else g} | {'pass' if p else 'FAIL'} |")
+                out.append("")
+            if o.outside:
+                out += [f"Outside {sc.mode}'s boundary, the first heard:", ""] + [f"- {h.text()}" for h in o.outside]
                 out.append("")
             shown = [f"{WORDS[k]} {o.counts[k]}" for k in COUNTS[st.kind] if o.counts.get(k) is not None]
             if shown:
@@ -664,6 +694,7 @@ class Run:
 
     def __init__(self, scenario, port, *, bitrate=500000, stop=None, on_event=None, firmware=None, version=""):
         self.scenario, self.port, self.bitrate = scenario, port, bitrate
+        self.mode = scenario.mode
         self.stop = Stop() if stop is None else stop
         self.emit = on_event or (lambda event: None)
         self.firmware, self.version = firmware, version
@@ -753,8 +784,15 @@ class Run:
             return self._flood(i, st, t0)
         return self._simulate(i, st, t0)
 
+    def _outside(self, counts, marked):
+        """The marked frames outside the Mode's boundary, if the scenario has one."""
+        if not self.mode:
+            return []
+        return boundary.outside(self.mode, counts.get("requests", 0), counts.get("others", 0), marked)[1]
+
     def _listen(self, i, st, t0):
         mon = Monitor(self.bitrate)
+        mon.heard = boundary.Listener(t0)
         r = recorder.Listening(self.port, bitrate=self.bitrate, mode="listen" if st.kind == "listen" else "ack",
                                stop=self.stop, monitor=mon,
                                on_event=self._progress(i, t0, lambda e: {"heard": e.frames, "errors": e.errors})
@@ -763,12 +801,14 @@ class Run:
         status = parse_status(rec.status)
         by_id = {id_text((s.cid, s.ext)): s.count for s in mon.ids.values()}
         counts = {"heard": rec.frames, "ids": len(by_id), "errors": rec.errors, "missed": rec.missed,
-                  "ecu": mon.ecu_frames, "tec": status["tec"], "rec": status["rec"], "by_id": by_id}
+                  "ecu": mon.ecu_frames, "requests": mon.heard.requests, "others": mon.heard.others,
+                  "tec": status["tec"], "rec": status["rec"], "by_id": by_id}
         failed = r.failed                     # the recorder's: a fault, or no OFFLINE from the board
         why = r.reason if failed or self.stop.requested else None
         if failed and not r.offline:
             why = (why or "Stopped.") + " The CANPico didn't say it was offline."
-        return Outcome(counts, judge(st, counts), time.time() - t0, why, failed)
+        return Outcome(counts, judge(st, counts), time.time() - t0, why, failed,
+                       outside=self._outside(counts, mon.heard.marked))
 
     def _send(self, i, st, t0):
         frames = create.build(st.frames, st.seconds)
@@ -779,6 +819,7 @@ class Run:
         status = parse_status(s.get("status", ""))
         counts = {"planned": len(frames), "handed": s.get("handed", 0), "sent": s.get("sent", 0),
                   "skipped": s.get("skipped", 0), "late": s.get("late", 0), "refused": s.get("refused", 0),
+                  "requests": s.get("requests", 0), "others": s.get("others", 0),
                   "tec": status["tec"], "rec": status["rec"]}
         return self._ended(st, counts, r, t0)
 
@@ -802,6 +843,7 @@ class Run:
         counts = {"sent": s.get("sent", 0), "skipped": s.get("skipped", 0), "answered": s.get("answered", 0),
                   "unanswered": s.get("unanswered", 0), "dropped": s.get("dropped", 0),
                   "gap": s.get("gap_max_us", 0), "held": s.get("held", 0), "faults": s.get("faults", 0),
+                  "requests": s.get("requests", 0), "others": s.get("others", 0),
                   "tec": status["tec"], "rec": status["rec"]}
         return self._ended(st, counts, r, t0)
 
@@ -816,7 +858,8 @@ class Run:
         s = r.state
         status = parse_status(s.get("status", ""))
         counts = {"made": s.get("made", 0), "sent": s.get("sent", 0), "skipped": s.get("skipped", 0),
-                  "rate": None if r.reached is None else round(r.reached), "tec": status["tec"], "rec": status["rec"]}
+                  "rate": None if r.reached is None else round(r.reached), "requests": s.get("requests", 0),
+                  "others": s.get("others", 0), "tec": status["tec"], "rec": status["rec"]}
         return self._ended(st, counts, r, t0)
 
     def _ended(self, st, counts, r, t0):
@@ -830,7 +873,8 @@ class Run:
             why = (why or "Stopped.") + " The CANPico didn't say it was offline."
         if not failed and not self.stop.requested:
             why = None
-        return Outcome(counts, judge(st, counts), time.time() - t0, why, failed)
+        return Outcome(counts, judge(st, counts), time.time() - t0, why, failed,
+                       outside=self._outside(counts, r.state.get("marked", [])))
 
 
 def run(scenario, port, **kw):

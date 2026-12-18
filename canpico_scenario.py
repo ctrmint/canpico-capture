@@ -22,7 +22,7 @@ import argparse
 import os
 import sys
 
-from canpico import scenario
+from canpico import boundary, scenario
 from canpico.board import PROFILES, BoardError, find_port, info
 from canpico.stopping import Stop, on_signals
 
@@ -55,6 +55,8 @@ def cmd_list(a):
         print(f"{os.path.basename(p)}: {sc.title} ({kind}, about {sc.seconds:.0f} s)")
         if sc.needs:
             print(f"    needs {sc.needs}")
+        if sc.mode:
+            print(f"    the device in {sc.mode}: it may send {boundary.allowed(sc.mode)}")
     return 0
 
 
@@ -64,8 +66,10 @@ def cmd_check(a):
         n = len(sc.steps)
         print(f"{p}: {sc.title}: {n} step{'s' if n != 1 else ''}, about {sc.seconds:.0f} s, "
               f"{'transmits' if sc.transmits else 'listens only'}")
+        if sc.mode:
+            print(f"  the device in {sc.mode}: every step but a wait checks it sends {boundary.allowed(sc.mode)}")
         for i, st in enumerate(sc.steps, 1):
-            checks = ", ".join(c.text() for c in st.checks)
+            checks = ", ".join(c.text() for c in st.checks if not c.boundary)
             print(f"  {i}. {st.describe()}" + (f": expect {checks}" if checks else ""))
     return 1 if bad else 0
 
@@ -78,7 +82,10 @@ def show(event):
     elif isinstance(event, scenario.StepEnded):
         o = event.outcome
         for c, w, g, p in o.checks:
-            print(f"     {'pass' if p else 'FAIL'}: {c.text()} (got {'nothing' if g is None else g})", flush=True)
+            print(f"     {'pass' if p else 'FAIL'}: {c.text()}{' (the boundary)' if c.boundary else ''} "
+                  f"(got {'nothing' if g is None else g})", flush=True)
+        for h in o.outside:
+            print(f"       outside the boundary: {h.text()}", flush=True)
         if o.why:
             print(f"     {o.why}", flush=True)
 

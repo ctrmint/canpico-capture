@@ -394,7 +394,7 @@ def test_a_flood_step(fake, quick):
     assert o.guard == {"heard": 0, "ecu": 0}
     w = FakeFlood.last.written
     assert b"\nguard = True\n" in w and b"\nrate = 1000\n" in w and b"\nFILL = 1\n" in w
-    assert set(o.counts) == {"made", "sent", "skipped", "rate", "tec", "rec"}
+    assert set(o.counts) == {"made", "sent", "skipped", "rate", "requests", "others", "tec", "rec"}
     assert any(isinstance(e, scenario.StepProgress) and e.counts.get("sent") for e in events)
 
 
@@ -486,7 +486,7 @@ def test_the_json_report(fake, quick, tmp_path):
     assert os.path.basename(md).startswith("made-up-test-") and md.endswith(".md") and js == md[:-3] + ".json"
     d = json.loads(Path(js).read_text())
     assert d["format"] == 1 and d["result"] == "failed" and d["why"] is None
-    assert d["scenario"] == {"title": "Made up / test!", "about": "About it.", "needs": "a node",
+    assert d["scenario"] == {"title": "Made up / test!", "about": "About it.", "needs": "a node", "mode": None,
                              "file": "made.scenario", "sha256": r.scenario.digest}
     assert d["firmware"] == "MicroPython v1.16-canpico" and d["canpico_capture"] == "9.9" and d["bitrate"] == 500000
     assert d["started"].endswith("Z") and d["seconds"] > 0

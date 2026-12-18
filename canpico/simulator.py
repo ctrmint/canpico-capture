@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import serial
 
-from . import ecu
+from . import boundary, ecu
 from .board import KEEPALIVE, PROFILES, QUIET_MS, Board
 from .safety import ECU_SEEN
 from .stopping import Stop
@@ -67,7 +67,7 @@ def isotp_feed(st, d):
         n = d[0] & 15
         st[3] = False
         return bytes(d[1:1 + n]) if 1 <= n <= 7 else None
-    if k == 1:
+    if k == 1 and len(d) >= 2:
         st[0] = bytearray(d[2:8])
         st[1] = ((d[0] & 15) << 8) | d[1]
         st[2] = 1
@@ -118,12 +118,13 @@ assert "{" not in SHARED and "}" not in SHARED          # CODE goes through str.
 # address, byte triples> (memory), C <delay ms> <unanswered %> (the replies), T <id hex> <1|0>
 # <hex> (one frame now), F <fault> <ms> [<value>...] (a fault, canpico/faults.py, ended by the board
 # itself), K (keep-alive), END.  Lines out:  READY, S <sent> <skipped> <answered> <unanswered>
-# <dropped> <gap max us> <gap mean us> <held> <faults> <fault or -> <status> every 0.5 s,
+# <dropped> <gap max us> <gap mean us> <held> <faults> <fault or -> <status> every 0.5 s, with
+# canpico/boundary.py's H and X lines (what it heard from other nodes) when there are new ones,
 # OFFLINE end|quiet|ecu. Held: frames a fault kept back (rows, answers, one-off frames).
 CODE = r"""
 from rp2 import CAN, CANFrame
 import gc, sys, utime, ubinascii, uselect
-""" + SHARED + r"""
+""" + SHARED + boundary.HEARD + r"""
 PROF = CAN.{profile}
 c = CAN(profile=PROF, mode=CAN.NORMAL)
 REQ = 0x0CBE1101
@@ -167,7 +168,7 @@ def fault_end():
 
 def status():
     w('S %d %d %d %d %d %d %d %d %d %s %s\n' % (sent, skipped, answered, unanswered, dropped, gmax, gsum // gn if gn else 0,
-                                             held, faults, fk or '-', c))
+                                             held, faults, fk or '-', c) + htext())
 
 w('READY\n')
 try:
@@ -241,10 +242,15 @@ try:
                                         answered += 1
                                     else:
                                         dropped += 1
+                            heard(n, True, d)     # after the answer: it costs the board about 0.4 ms
                         elif n == 0x0CBB0001 or n == 0x0CBE0111 or n == 0x32E:
                             why = 'ecu'
+                        else:
+                            heard(n, True, b[i + 11:i + 11 + min(b[i + 5], 8)])
                     elif wd >> 18 & 0x7FF == 0x32E:
                         why = 'ecu'
+                    else:
+                        heard(wd >> 18 & 0x7FF, False, b[i + 11:i + 11 + min(b[i + 5], 8)])
                 i += 19
             if len(b) < 247:
                 break
@@ -454,6 +460,8 @@ def parse_status(text, state):
             state["lines"] = state.get("lines", 0) + 1
         elif line.startswith("OFFLINE"):
             state["offline"] = line[7:].strip() or "end"
+        else:
+            boundary.parse_line(line, state)
     return "offline" in state
 
 
@@ -478,6 +486,8 @@ class Progress:
     status: str            # the controller's status line (TEC, REC)
     held: int = 0          # frames a fault kept back: rows, answers, one-off frames
     fault: str | None = None   # the fault under way (a key of faults.KINDS), as the board last said
+    requests: int = 0      # frames heard of read requests in Easimap's form (canpico/boundary.py)
+    others: int = 0        # other frames heard from other nodes, not the ECU's
 
 
 @dataclass
@@ -600,7 +610,7 @@ class Simulation:
                     self.emit(Progress(t, sent, skipped, state.get("answered", 0), state.get("unanswered", 0),
                                        state.get("dropped", 0), state.get("gap_max_us", 0),
                                        state.get("gap_mean_us", 0), state.get("status", ""), state.get("held", 0),
-                                       state.get("fault")))
+                                       state.get("fault"), state.get("requests", 0), state.get("others", 0)))
             if self.stop.requested:
                 why = self.stop.reason
         except (serial.SerialException, OSError) as e:

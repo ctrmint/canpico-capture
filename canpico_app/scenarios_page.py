@@ -8,7 +8,7 @@ import os
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from canpico import connection, safety, scenario
+from canpico import boundary, connection, safety, scenario
 
 from . import record_page
 from .columns import Columns
@@ -18,13 +18,19 @@ WORD = {"passed": "Passed", "failed": "Failed", "stopped": "Stopped"}
 
 
 def checks_text(step):
-    return "Expect " + ", ".join(c.text() for c in step.checks) if step.checks else "No checks"
+    """The step's own checks: the Mode's boundary is in the Device mode row."""
+    own = [c for c in step.checks if not c.boundary]
+    return "Expect " + ", ".join(c.text() for c in own) if own else "No checks"
 
 
-def results_text(outcome):
+def results_text(outcome, mode=None):
     if outcome.why and not outcome.checks:
         return outcome.why
-    parts = [f"{c.text()}: got {'–' if g is None else g}" for c, w, g, p in outcome.checks]
+    parts = [f"{c.text()}: got {'–' if g is None else g}" for c, w, g, p in outcome.checks if not c.boundary]
+    out = [g or 0 for c, w, g, p in outcome.checks if c.boundary]
+    if mode and out:
+        n = sum(out)
+        parts.append(f"{n:,} frame{'s' if n != 1 else ''} outside {mode}" if n else f"nothing outside {mode}")
     return ", ".join(parts) if parts else f"{outcome.elapsed:.1f} s"
 
 
@@ -33,6 +39,7 @@ class ScenariosPage(Columns):
         super().__init__()
         self.win = win
         self.running = False
+        self.mode = None           # the running scenario's device mode
         self.items = []            # (path, Scenario or the error it gave)
         self.opened = []           # paths opened from disk, kept across refreshes
         self.selected = None       # an index into items
@@ -86,10 +93,11 @@ class ScenariosPage(Columns):
         self.state_row.set_subtitle_lines(2)
         self.needs_row = Adw.ActionRow(title="Needs", subtitle="–")
         self.needs_row.set_subtitle_lines(3)
+        self.mode_row = Adw.ActionRow(title="Device mode", subtitle="–")
         self.kind_row = Adw.ActionRow(title="Listens only", subtitle="–")
         self.kind_icon = Gtk.Image(icon_name="dialog-warning-symbolic")
         self.kind_row.add_prefix(self.kind_icon)
-        for r in (self.state_row, self.needs_row, self.kind_row):
+        for r in (self.state_row, self.needs_row, self.mode_row, self.kind_row):
             about.add(r)
         self.right.append(about)
 
@@ -149,6 +157,7 @@ class ScenariosPage(Columns):
             self.steps.remove(r)
         self.step_rows = []
         self.needs_row.set_subtitle(GLib.markup_escape_text(sc.needs) if sc and sc.needs else "–")
+        self.mode_row.set_subtitle(f"{sc.mode}: may send {boundary.allowed(sc.mode)}" if sc and sc.mode else "–")
         self.kind_row.set_title("Bench only" if sc and sc.transmits else "Listens only")
         self.kind_row.set_subtitle("Transmits" if sc and sc.transmits else "Sends nothing")
         self.kind_icon.set_opacity(1 if sc and sc.transmits else 0)
@@ -254,7 +263,7 @@ class ScenariosPage(Columns):
 
     def on_event(self, event):
         if isinstance(event, connection.ScenarioStarted):
-            self.running = True
+            self.running, self.mode = True, event.job.scenario.mode
             self.state_row.set_title("Running")
             self.state_row.set_subtitle("–")
             for i, st in enumerate(event.job.scenario.steps):
@@ -269,7 +278,7 @@ class ScenariosPage(Columns):
             self.state_row.set_subtitle(", ".join(f"{scenario.WORDS[k]} {v:,}" for k, v in event.counts.items()))
         elif isinstance(event, scenario.StepEnded):
             o = event.outcome
-            self._step(event.index, WORD[o.state], results_text(o),
+            self._step(event.index, WORD[o.state], results_text(o, self.mode),
                        {"passed": "success", "failed": "error"}.get(o.state))
         elif isinstance(event, connection.ScenarioEnded):
             self.running = False

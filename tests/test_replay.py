@@ -290,6 +290,7 @@ class FakeReplayer:
     last = None
     skipped = 0
     acked = True
+    heard = b""            # H and X lines (canpico/boundary.py) it says once it's running
     answer_end = True
     deaf = False
     on_line = None
@@ -347,7 +348,7 @@ class FakeReplayer:
         if not self.running:
             if b.endswith(b"\x04"):
                 self.running = True
-                self.out += b"READY\n"
+                self.out += b"READY\n" + FakeReplayer.heard
             return
         if FakeReplayer.deaf:
             return

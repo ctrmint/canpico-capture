@@ -22,6 +22,7 @@ connection one board as the app uses it: sessions in a worker thread, Stop, alwa
 create     made-up frames and a car's broadcast, written as a recording or sent
 simulator  the simulated ECU (BENCH ONLY: it transmits)
 faults     faults the controller can make, injected into the simulated ECU (BENCH ONLY)
+boundary   the device's transmit boundary: what it may send in each mode, and what was heard from it
 flood      frames made on the board at a rate, in bursts or as fast as the bus takes them (BENCH ONLY)
 scenario   test scenarios: steps, checks and reports (BENCH ONLY for those that transmit)
 """

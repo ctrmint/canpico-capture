@@ -2,6 +2,7 @@
 bus takes frames from a 32-frame queue at a set rate, and the laptop side against a fake port.
 
 Made-up frames only, on bench IDs."""
+import binascii
 import os
 import random
 import re
@@ -119,6 +120,7 @@ class Bus:
                                            ticks_add=lambda a, b: a + b,
                                            sleep_ms=lambda ms: setattr(bus, "us", bus.us + ms * 1000)),
             "uselect": types.SimpleNamespace(poll=Poll, POLLIN=1),
+            "ubinascii": types.SimpleNamespace(hexlify=binascii.hexlify),
             "uos": types.SimpleNamespace(urandom=lambda n: bytes(self.rng.getrandbits(8) for _ in range(n))),
             "micropython": types.SimpleNamespace(viper=lambda f: f, native=lambda f: f),
         }
@@ -386,6 +388,7 @@ class FakeFlood:
     bus_fps = 3000
     acked = True
     offline_after = None
+    heard = b""            # H and X lines (canpico/boundary.py) it says once it's running
 
     def __init__(self, *args, **kwargs):
         self.written, self.out, self.partial = b"", b"", b""
@@ -459,7 +462,7 @@ class FakeFlood:
                 self.guard = "\nguard = True\n" in code
                 self.running, self.t0 = True, time.monotonic()
                 self.t = self.t0
-                self.out += b"READY 32\n" + self._status()
+                self.out += b"READY 32\n" + self._status() + FakeFlood.heard
             return
         if b in (b"\x03", b"\x02"):
             return

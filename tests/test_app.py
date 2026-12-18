@@ -499,6 +499,7 @@ def test_simulate_waits_for_bench_mode_and_runs_until_ended(win, tmp_path):
     assert not page.car.get_sensitive() and not page.bid.get_sensitive() and page.delay.get_sensitive()
     assert spin(lambda: page.counts.labels["Broadcast sent"].get_label() not in ("–", "0"), 3)
     assert page.shown.labels["Engine speed, rpm"].get_label() not in ("–", "")
+    assert page.counts.labels["Other frames heard"].get_label() == "0"          # what the board heard (#34)
     page.unanswered.set_value(25)                                     # changed while it runs
     assert spin(lambda: FakeSim.last.settings and FakeSim.last.settings[-1] == (5, 25))
     assert not win.connect_page.mode.get_sensitive() and not win.record_page.button.get_sensitive()
@@ -729,6 +730,30 @@ def test_a_scenario_that_transmits_waits_for_bench_mode(win, tmp_path, monkeypat
     assert spin(lambda: not page.running, 10) and page.state_row.get_title() == "Passed"
     assert spin(lambda: win.badge.get_label() == "Listen only") and win.conn.armed
     assert len(FakeReplayer.last.frames) == 150
+
+
+def test_a_scenarios_device_mode(win, tmp_path, monkeypatch):
+    """The Mode heading's boundary (#34): shown with the scenario, summed up in each step's result."""
+    page = win.scenarios_page
+    names = [os.path.basename(p) for p, _ in page.items]
+    page.select(names.index("acknowledged.scenario"))
+    assert page.mode_row.get_subtitle() == "LISTEN ACK: may send nothing but acknowledgements"
+    assert page.step_rows[0].get_subtitle() == "Expect sent = all, skipped = 0, late = 0, tec = 0"   # the Mode's aren't listed
+    page.select(names.index("node-polling.scenario"))
+    assert page.mode_row.get_subtitle() == "POLL: may send read requests on 0CBE1101"
+    page.select(names.index("quiet-bus.scenario"))
+    assert page.mode_row.get_subtitle() == "–" and page.mode_row.get_visible()
+    page.add_file(a_scenario(tmp_path, "mode.scenario", "Title: Mode\nMode: LISTEN ACK\nlisten 0.3 s\n"
+                                                         "  expect heard >= 0\nlisten 0.3 s\n"))
+    FakeCANPico.records = [frame_record(10_000, 0x123, False, False, b"\xa5")]
+    connect(win)
+    assert spin(lambda: page.button.get_sensitive())
+    page.toggle()
+    assert spin(lambda: page.running)
+    assert spin(lambda: not page.running, 10) and page.state_row.get_title() == "Failed"
+    assert page.step_rows[0].result.get_label() == "Failed"
+    assert page.step_rows[0].get_subtitle() == "heard &gt;= 0: got 1, 1 frame outside LISTEN ACK"   # markup
+    assert "- 123 [1] A5 at " in open(page.last_paths[0]).read()
 
 
 def test_stop_scenario_and_stop(win, tmp_path):
