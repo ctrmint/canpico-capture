@@ -350,10 +350,22 @@ make install-app                                   # CANPico in GNOME's app grid
 - **In the app grid:** `make install-app` puts CANPico in GNOME's app grid and dash, with its
   icon. It still runs from this clone, so run `make uninstall-app` before moving or deleting the
   clone. Both touch only `~/.local/share`; neither needs root.
-- **Light or dark:** it follows GNOME's style.
+- **Light or dark:** the panel follows GNOME's style. Live data is on dark screens in both
+  (ADR 0004).
+- **The header strip:** the mode's lamp and word (*Listen only*, *Acknowledging*,
+  *Transmitting*), the bus state's lamp and word (*Error active*, *Error passive*, *Bus off*),
+  and the controller's TEC and REC. A lamp is green, amber, red or grey; the word beside it says
+  the same.
+- **The pages** are grouped by what they do to the bus: *Bus*, *Bench* (each marked *TX*: it
+  can transmit) and *Checks*.
+- **Why a button is greyed out:** the line under every run button says why it can't start, for
+  example *Not connected*, *Bench mode is off*, *Recording* or *No recording*.
+- **Readouts:** the screens' figures are in a fixed-width face with their units. A dash means
+  nothing yet; a dimmed value hasn't changed for over a second.
+- **The ECU's IDs** have a coloured square before them in the IDs table and the trace: amber the
+  broadcast, blue read requests, pink replies.
 - **Connect:** choose the board and the bitrate, then Connect. Every connection starts
-  listen-only. *Mode* switches to acknowledging; the header always says which it is, with the
-  controller's TEC and REC.
+  listen-only. *Mode* switches to acknowledging; the header always says which it is.
 - **Watch:** what's on the bus. Bold bytes changed since the ID's last frame. The Broadcast card
   decodes the 420R's or the 620R's rows (the 620R's are inferred). The ECU's ID string is never
   shown. *Pause* freezes the trace; the search keeps only lines with that ID or those bytes.
@@ -388,7 +400,8 @@ make install-app                                   # CANPico in GNOME's app grid
   counts lost or out of order, the datagrams, and the delay. With no stream from a node, it says
   *No stream heard* and the CANPico listens again without transmitting.
 - **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection
-  transmit: the bench beacon, Replay, Create's *Send*, Simulate, Flood, scenarios that transmit and End to end. Before transmitting, the app listens
+  transmit. Armed, the box says *Armed* over hazard stripes and the *TX* tags turn red. It
+  covers: the bench beacon, Replay, Create's *Send*, Simulate, Flood, scenarios that transmit and End to end. Before transmitting, the app listens
   for 2 s and refuses if the ECU's traffic is there; it stops if the ECU appears. That check
   can't see a sleeping ECU: **never arm it on a car.**
 - **No ECU writes:** on the ECU's request ID `0x0CBE1101`, only read requests are ever sent.
@@ -411,7 +424,9 @@ make install-app                                   # CANPico in GNOME's app grid
 
 These come from made-up data: the tests' fake CANPico, made-up files and a made-up node stream.
 
-![Connect: the board, its firmware and access, the bitrate and the mode, and the wiring card](images/app-connect.png)
+![Connect: the board, its firmware and access, the bitrate and the mode, and the wiring card with the plug drawn from its pins](images/app-connect.png)
+
+![Watch in the dark style: the panel follows GNOME's style, the screens stay dark](images/app-watch-dark.png)
 
 ![Simulate, running: the car, the values, the broadcast ID, the answers, faults, and the counts](images/app-simulate.png)
 

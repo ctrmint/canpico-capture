@@ -9,6 +9,7 @@ from gi.repository import Adw, GLib, Gtk
 from canpico import connection, ecu, endtoend, safety
 
 from .columns import Columns
+from .instrument import Screen, StateLine, action, run_button, why_not
 from .replay_page import end_text
 from .simulate_page import Rows
 
@@ -41,32 +42,25 @@ class EndToEndPage(Columns):
             run.add(r)
         self.left.append(run)
 
-        res = Adw.PreferencesGroup(title="Result")
-        self.node_row = Adw.ActionRow(title="Node", subtitle="–")
-        self.node_row.set_subtitle_lines(1)
-        res.add(self.node_row)
-        self.result = Rows(res, RESULT)
+        res = Screen("Result")
+        self.node_row = StateLine("Node", "–", lines=1)
+        res.append(self.node_row)
+        self.result = Rows(res, RESULT, columns=2)
         self.left.append(res)
 
-        self.button = Gtk.Button(label="Run", halign=Gtk.Align.CENTER, width_request=200,
-                                 tooltip_text="Count on CAN and receive the node's stream")
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Run", "Count on CAN and receive the node's stream")
         self.button.connect("clicked", lambda _b: self.toggle())
-        self.right.append(self.button)
+        box, self.interlock = action(self.button)
+        self.right.append(box)
 
-        now = Adw.PreferencesGroup(title="Now")
-        self.state_row = Adw.ActionRow(title="Idle", subtitle="–")
-        self.state_row.set_subtitle_lines(1)
-        now.add(self.state_row)
-        self.now = Rows(now, NOW)
-        bench = Adw.ActionRow(title="Bench only", subtitle="The node streams these rows to every display")
-        bench.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
-        now.add(bench)
+        now = Screen("Now", tag="Bench only", tag_tip="The node streams these rows to every display")
+        self.state_row = StateLine("Idle", "–", lines=1)
+        now.append(self.state_row)
+        self.now = Rows(now, NOW, columns=4)
         self.right.append(now)
 
-        delay = Adw.PreferencesGroup(title="Delay, ms")
-        self.delay = Rows(delay, DELAY)
+        delay = Screen("Delay")
+        self.delay = Rows(delay, DELAY, columns=3, unit="ms")
         self.right.append(delay)
         self.update(None)
 
@@ -167,5 +161,7 @@ class EndToEndPage(Columns):
         self.button.add_css_class("destructive-action" if self.running else "suggested-action")
         can_start = armed and not busy and conn.state in ("listen", "ack") and self.group_text() is not None
         self.button.set_sensitive(self.running or bool(can_start))
+        self.interlock.show(None if self.running or can_start else why_not(conn) or (
+            "The group isn't a multicast address" if self.group_text() is None else "Busy"))
         for w in (self.car, self.seconds, self.port, self.group):
             w.set_sensitive(not self.running)

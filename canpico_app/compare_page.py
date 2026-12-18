@@ -10,6 +10,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 from canpico import compare
 
 from .columns import Columns
+from .instrument import Screen, StateLine, action, run_button
 from .record_page import default_folder
 from .simulate_page import Rows
 
@@ -43,17 +44,15 @@ class ComparePage(Columns):
         how.add(self.data)
         self.left.append(how)
 
-        self.button = Gtk.Button(label="Compare", halign=Gtk.Align.CENTER, width_request=200)
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Compare", "Match the node's log against the recording")
         self.button.connect("clicked", lambda _b: self.run())
-        self.right.append(self.button)
+        box, self.interlock = action(self.button)
+        self.right.append(box)
 
-        res = Adw.PreferencesGroup(title="Result")
-        self.state_row = Adw.ActionRow(title="Ready", subtitle="–")
-        self.state_row.set_subtitle_lines(2)
-        res.add(self.state_row)
-        self.counts = Rows(res, COUNTS)
+        res = Screen("Result")
+        self.state_row = StateLine("Ready", "–", lines=2)
+        res.append(self.state_row)
+        self.counts = Rows(res, COUNTS, columns=2)
         self.right.append(res)
 
         missing = Adw.PreferencesGroup(title="Missing")
@@ -106,6 +105,8 @@ class ComparePage(Columns):
 
     def update(self, _conn=None):
         self.button.set_sensitive(bool(self.node_log and self.recording) and not self.comparing)
+        self.interlock.show("Comparing" if self.comparing else None if self.node_log and self.recording else
+                            "Open the node's log" if not self.node_log else "Open the recording")
 
     def run(self):
         """Compare in the background; the page shows the result when it's done."""

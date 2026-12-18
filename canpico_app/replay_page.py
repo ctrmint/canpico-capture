@@ -12,6 +12,7 @@ from canpico import connection, ecu, replayer, safety
 from canpico.files import load_frames
 
 from .columns import Columns
+from .instrument import Readouts, Screen, StateLine, action, run_button, why_not
 from .record_page import default_folder
 
 LIST_HEIGHT = 240
@@ -30,23 +31,17 @@ def end_text(result):
     return result.why
 
 
-class Counts:
-    """Handed, sent, skipped, late, rounds and left out, in fixed rows."""
+class Counts(Readouts):
+    """Handed, sent, skipped, late, rounds and left out, as readouts fixed in place."""
     NAMES = ("Handed over", "Sent", "Skipped", "Late", "Rounds", "Left out")
 
-    def __init__(self, group):
-        self.rows = {}
-        for name in self.NAMES:
-            row = Adw.ActionRow(title=name)
-            label = Gtk.Label(label="–", xalign=1, width_chars=10)
-            label.add_css_class("numeric")
-            row.add_suffix(label)
-            group.add(row)
-            self.rows[name] = label
+    def __init__(self, parent):
+        super().__init__(self.NAMES, columns=3)
+        self.rows = self.labels
+        parent.append(self)
 
     def show(self, handed=None, sent=None, skipped=None, late=None, rounds=None, left=None):
-        for name, v in zip(self.NAMES, (handed, sent, skipped, late, rounds, left)):
-            self.rows[name].set_label("–" if v is None else f"{v:,}")
+        super().show(dict(zip(self.NAMES, (handed, sent, skipped, late, rounds, left))))
 
 
 class ReplayPage(Columns):
@@ -102,21 +97,15 @@ class ReplayPage(Columns):
             play.add(r)
         self.left.append(play)
 
-        self.button = Gtk.Button(label="Replay", halign=Gtk.Align.CENTER, width_request=200,
-                                 tooltip_text="Transmit the chosen frames")
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Replay", "Transmit the chosen frames")
         self.button.connect("clicked", lambda _b: self.toggle())
-        self.right.append(self.button)
+        box, self.interlock = action(self.button)
+        self.right.append(box)
 
-        now = Adw.PreferencesGroup(title="Replay")
-        self.state_row = Adw.ActionRow(title="Idle", subtitle="–")
-        self.state_row.set_subtitle_lines(2)
-        now.add(self.state_row)
+        now = Screen("Replay", tag="Bench only", tag_tip="Transmits every frame")
+        self.state_row = StateLine("Idle", "–", lines=2)
+        now.append(self.state_row)
         self.counts = Counts(now)
-        bench = Adw.ActionRow(title="Bench only", subtitle="Transmits every frame")
-        bench.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
-        now.add(bench)
         self.right.append(now)
         self.update(None)
 
@@ -273,6 +262,8 @@ class ReplayPage(Columns):
         can_start = (armed and not busy and conn.job is None and self.frames is not None
                      and conn.state in ("listen", "ack"))
         self.button.set_sensitive(self.running or bool(can_start))
+        self.interlock.show(None if self.running or can_start else why_not(conn) or (
+            "Reading the recording" if self.loading else "No recording" if self.frames is None else "Busy"))
         setting = not self.running and not self.loading
         for w in (self.file_row, self.all_ids, self.start, self.length, self.speed, self.loop):
             w.set_sensitive(setting)

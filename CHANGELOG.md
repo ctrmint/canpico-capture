@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **The app as a bench instrument (#46, CAP-23, ADR 0004):** a new look on every page, with the
+  same behaviour.
+  - **Screens and readouts:** live data on dark screens in both styles, each figure in a
+    fixed-width face with its unit, in a slot that doesn't move as the value changes.
+  - **The header strip:** lamps beside the mode's and the bus state's words, then TEC and REC.
+  - **The bench interlock:** *Armed* over hazard stripes in the header, red *TX* tags on the pages
+    that transmit, and under every run button the reason it can't start (the owner asked why
+    Replay was greyed out: bench mode wasn't armed).
+  - **The pages grouped** as Bus, Bench and Checks.
+  - **A scope's graph,** identity colours for the ECU's broadcast, requests and replies in the IDs
+    table and the trace, and the OBD plug drawn from its pins on the wiring card.
+
 ## 2.0 (2026-12-18)
 
 The desktop app (#14, ADR 0003): ten pages over one core library, with the bench tools also as commands.

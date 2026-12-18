@@ -889,3 +889,211 @@ def test_reports_stay_out_of_the_clone(win):
     page.set_folder(str(ROOT / "reports"))
     assert win.last_refusal == "Choose a folder outside the repository" and "recordings" in page.folder
 
+
+
+# The instrument (#46, CAP-23): screens, readouts, lamps, the bench interlock.
+
+RUNS = ("record", "replay", "create", "simulate", "flood", "scenarios", "endtoend")
+TRANSMITTING = ("replay", "create", "simulate", "flood", "scenarios", "endtoend")
+
+
+def locks(win):
+    """What each page's interlock line says under its run control."""
+    return {n: getattr(win, f"{n}_page").interlock.get_label() for n in RUNS + ("connect", "compare")}
+
+
+def test_every_run_control_says_why_it_cant_start(win):
+    """#46: Replay greyed out with no reason given. Every run control now says why, in a line kept
+    under it: not connected, bench mode off, recording, the beacon, another run, or its own reason."""
+    got = locks(win)
+    assert got["connect"] == "" and got["compare"] == "Open the node's log"
+    assert {got[n] for n in RUNS} == {"Not connected"}
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    real_sleep(0.25)
+    spin(timeout=0.1)
+    got = locks(win)
+    assert got["record"] == "" and {got[n] for n in TRANSMITTING} == {"Bench mode is off"}
+    assert not win.replay_page.button.get_sensitive()
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: locks(win)["simulate"] == "")
+    got = locks(win)
+    assert got["replay"] == "No recording" and {got[n] for n in ("create", "flood", "scenarios", "endtoend")} == {""}
+
+    for page, entry, bad, why in (
+            (win.simulate_page, win.simulate_page.bid, "zz", "The broadcast ID isn't hex"),
+            (win.flood_page, win.flood_page.first, "zz", "Check the settings"),
+            (win.endtoend_page, win.endtoend_page.group, "10.0.0.1", "The group isn't a multicast address")):
+        good = entry.get_text()
+        entry.set_text(bad)
+        assert page.interlock.get_label() == why and not page.button.get_sensitive()
+        entry.set_text(good)
+        assert page.interlock.get_label() == "" and page.button.get_sensitive()
+
+    win.conn.beacon(True)
+    assert spin(lambda: win.conn.beaconing)
+    win._update_controls()
+    assert {locks(win)[n] for n in TRANSMITTING} == {"Bench beacon is on"}
+    win.conn.beacon(False)
+    win._update_controls()
+    assert spin(lambda: locks(win)["simulate"] == "")
+
+    win.record_page.toggle()
+    assert spin(lambda: win.record_page.current is not None)
+    got = locks(win)
+    assert got["record"] == "" and {got[n] for n in TRANSMITTING} == {"Recording"}
+    assert spin(lambda: win.record_page.frames.value.get_label() != "–")      # the recording's figures
+    win.record_page.toggle()
+    assert spin(lambda: win.record_page.current is None and locks(win)["simulate"] == "")
+    assert win.record_page.frames.value.get_label() == "–"
+
+    real_sleep(0.25)                                    # the new session listens first (the car guard)
+    spin(timeout=0.1)
+    win.simulate_page.toggle()
+    assert spin(lambda: win.simulate_page.running), (win.last_refusal, win.simulate_page.state_row.get_title(),
+                                                     win.simulate_page.state_row.get_subtitle(), win.conn.state)
+    got = locks(win)
+    assert got["simulate"] == "" and {got[n] for n in RUNS if n != "simulate"} == {"Simulating"}
+    win.simulate_page.toggle()
+    assert spin(lambda: not win.simulate_page.running and win.badge.get_label() == "Listen only")
+    win.activate_action("win.stop", None)
+    assert spin(lambda: win.badge.get_label() == "Offline")
+    assert {locks(win)[n] for n in RUNS} == {"Not connected"}
+
+
+def test_bench_mode_armed_shows_in_the_header_and_on_every_page_that_transmits(win):
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    assert set(win.tx_tags) == set(TRANSMITTING)
+    assert win.bench_word.get_label() == "Bench" and not win.bench_box.has_css_class("armed")
+    assert not any(t.has_css_class("armed") for t in win.tx_tags.values())
+    assert win.mode_lamp.state == "good"
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: win.bench_word.get_label() == "Armed")
+    assert win.bench_box.has_css_class("armed") and all(t.has_css_class("armed") for t in win.tx_tags.values())
+    win.bench.set_active(False)
+    assert spin(lambda: win.bench_word.get_label() == "Bench") and not win.conn.armed
+    assert not any(t.has_css_class("armed") for t in win.tx_tags.values())
+    win.activate_action("win.stop", None)
+    assert spin(lambda: win.badge.get_label() == "Offline") and win.mode_lamp.state == "off"
+
+
+def test_the_bus_state_is_a_lamp_beside_its_word(win):
+    connect(win)
+    assert spin(lambda: win.bus.word.get_label() == "Error active")
+    assert win.bus.state == "good" and win.counters.get_label().startswith("TEC 0  REC 8")
+    from canpico_app.window import bus_lamp
+    assert [bus_lamp(s) for s in ("Error Active", "Error Passive", "Bus Off", None)] == ["good", "warn", "bad", "off"]
+    win.activate_action("win.stop", None)
+    assert spin(lambda: win.badge.get_label() == "Offline")
+    assert win.bus.state == "off" and win.bus.word.get_label() == "–"
+
+
+def test_the_pages_are_grouped_by_what_they_do_to_the_bus(win):
+    spin(timeout=0.1)
+    heads = []
+    for i, name in enumerate(win._page_names):
+        head = win.page_list.get_row_at_index(i).get_header()
+        heads.append((name, head.get_label() if head is not None else None))
+    assert heads == [("connect", "Bus"), ("watch", None), ("record", None), ("replay", "Bench"), ("create", None),
+                     ("simulate", None), ("flood", None), ("scenarios", None), ("compare", "Checks"),
+                     ("endtoend", None)]
+    win.page_list.select_row(win.page_list.get_row_at_index(win._page_names.index("flood")))
+    assert win.stack.get_visible_child_name() == "flood"
+
+
+def test_the_ecus_own_ids_wear_their_colours(win):
+    from canpico_app import instrument
+    assert instrument.identity(ecu.BROADCAST_ID, True) == instrument.BROADCAST
+    assert instrument.identity(0x32E, False) == instrument.BROADCAST                    # the 620R's
+    assert instrument.identity(ecu.REQUEST_ID, True) == instrument.REQUESTS
+    assert instrument.identity(ecu.REPLY_ID, True) == instrument.REPLIES
+    assert instrument.identity(ecu.REQUEST_ID, False) is None and instrument.identity(0x123, False) is None
+    connect(win)
+    assert spin(lambda: "0CBB0001" in win.watch_page.ids.get_label())
+    lines = win.watch_page.ids.get_label().split("\n")
+    assert instrument.BROADCAST in next(x for x in lines if "0CBB0001" in x)
+    assert "span" not in next(x for x in lines if x.split()[0] == "123")          # no mark: the ink only
+    buf = win.watch_page.buffer
+    assert spin(lambda: "■" in buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False))
+
+
+def test_a_readout_keeps_its_place_whatever_it_shows(win):
+    from canpico_app import instrument
+    r = instrument.Readout("Sent", "/s", 6)
+    first = r.measure(Gtk.Orientation.HORIZONTAL, -1)[:2]
+    for text in ("123456789012", "7", "–"):
+        r.set(text)
+        assert r.measure(Gtk.Orientation.HORIZONTAL, -1)[:2] == first
+    r.set("1", stale=True)
+    assert r.has_css_class("stale")
+    assert instrument.split_unit("Longest gap, µs") == ("Longest gap", "µs")
+    assert instrument.split_unit("Set, a second") == ("Set", "/s")
+    assert instrument.split_unit("Missing from the node's log") == ("Missing from the node's log", "")
+    grid = instrument.Readouts(("Sent", "Delay"), unit="ms")
+    assert [r.unit.get_label() for r in grid.readouts.values()] == ["ms", "ms"]
+    grid.show({"Sent": 1500, "Delay": "late"})
+    assert grid.labels["Sent"].get_label() == "1,500" and grid.labels["Delay"].get_label() == "late"
+
+
+def pixel(surface, x, y):
+    data, stride = surface.get_data(), surface.get_stride()
+    b, g, r = data[int(y) * stride + int(x) * 4:int(y) * stride + int(x) * 4 + 3]
+    return r / 255, g / 255, b / 255
+
+
+def near(a, b, tol=0.08):
+    return all(abs(x - y) < tol for x, y in zip(a, b))
+
+
+def test_the_wiring_plug_is_drawn_from_its_pins(win):
+    """CLAUDE.md's lesson: the plug is the socket's mirror image. Seen from its pins with the wide row on
+    top, CAN-H (6) is 3rd from the left and CAN-L (14) directly below it."""
+    import cairo
+    from canpico_app.connect_page import CAN_H, CAN_L, Plug
+    plug, w, h = Plug(), 600, 176
+    top = [plug.centre(p, w) for p in range(8, 0, -1)]
+    assert [x for x, _ in top] == sorted(x for x, _ in top) and len({y for _, y in top}) == 1
+    assert plug.centre(6, w) == top[2]
+    x14, y14 = plug.centre(14, w)
+    assert x14 == top[2][0] and y14 > top[2][1]
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+    plug._draw(None, cairo.Context(surface), w, h)
+    for pin, colour in ((6, CAN_H), (14, CAN_L)):
+        x, y = plug.centre(pin, w)
+        assert near(pixel(surface, x - 7, y), colour)
+    x5, y5 = plug.centre(5, w)
+    assert not near(pixel(surface, x5 - 7, y5), CAN_H)
+
+
+def test_the_graph_draws_a_graticule_and_the_value(win):
+    import cairo
+    from canpico_app import instrument
+    from canpico_app.graph import Graph, rgb
+    g = Graph()
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 600, 190)
+    g.show([], 60.0)
+    g._draw(None, cairo.Context(surface), 600, 190)                              # No data
+    g.show([(t, 1000 + 10 * t) for t in range(61)], 60.0, "rpm", instrument.BROADCAST)
+    g.hover = 300
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 600, 190)
+    g._draw(None, cairo.Context(surface), 600, 190)
+    trace = sum(near(pixel(surface, x, y), rgb(instrument.BROADCAST), 0.06) for x in range(60, 590, 3)
+                for y in range(4, 170, 2))
+    assert trace > 20
+
+
+def test_the_panel_follows_light_and_dark(win):
+    from gi.repository import Adw
+    app, style = win.get_application(), Adw.StyleManager.get_default()
+    try:
+        style.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        assert spin(lambda: app.css.get_property("prefers-color-scheme") == Gtk.InterfaceColorScheme.DARK, 2)
+        style.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+        assert spin(lambda: app.css.get_property("prefers-color-scheme") == Gtk.InterfaceColorScheme.LIGHT, 2)
+    finally:
+        style.set_color_scheme(Adw.ColorScheme.DEFAULT)

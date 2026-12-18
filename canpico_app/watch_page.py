@@ -1,17 +1,19 @@
 """Watch (CAP-13): the bus's health, a table per ID, the broadcast's values and timing, the polls,
-a graph of one value, and the trace."""
+a graph of one value, and the trace, each on its own screen (CAP-23)."""
 from __future__ import annotations
 
 import time
 
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import GLib, Gtk
 
 from canpico import ecu
 
 from .graph import Graph
+from .instrument import BROADCAST, Readout, Readouts, Screen, identity
 
 TRACE_LINES = 2000
 FPS = "fps"
+BLANK = "  "                     # where an ID without an identity colour has no mark
 
 
 def fmt_id(cid, ext):
@@ -22,13 +24,19 @@ def esc(s):
     return GLib.markup_escape_text(s)
 
 
+def mark(cid, ext):
+    """A square in the ID's identity colour before it, or two spaces: the ID itself stays in the ink."""
+    colour = identity(cid, ext)
+    return f'<span foreground="{colour}">■</span> ' if colour else BLANK
+
+
 def data_markup(data, changed):
     if data is None:
         return "<i>masked</i>"
     parts = []
     for i, b in enumerate(data):
         h = f"{b:02X}"
-        parts.append(f"<b>{h}</b>" if changed >> i & 1 else h)
+        parts.append(f'<span weight="bold" foreground="#ffffff">{h}</span>' if changed >> i & 1 else h)
     return " ".join(parts)
 
 
@@ -37,28 +45,6 @@ def num(x, unit=""):
         return "–"
     s = f"{x:.0f}" if abs(x) >= 100 else f"{x:.1f}" if abs(x) >= 10 else f"{x:.2f}"
     return f"{s} {unit}".rstrip()
-
-
-def stat(caption, chars=9):
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-    value = Gtk.Label(label="–", xalign=0, width_chars=chars, max_width_chars=chars, ellipsize=Pango.EllipsizeMode.END)
-    value.add_css_class("stat-value")
-    cap = Gtk.Label(label=caption, xalign=0)
-    cap.add_css_class("stat-caption")
-    box.append(value)
-    box.append(cap)
-    return box, value
-
-
-def card(title, child):
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-    box.add_css_class("card")
-    box.add_css_class("watch-card")
-    head = Gtk.Label(label=title, xalign=0)
-    head.add_css_class("heading")
-    box.append(head)
-    box.append(child)
-    return box, head
 
 
 def mono(lines=1):
@@ -76,86 +62,125 @@ class WatchPage(Gtk.Box):
         self.paused = False
         self.filter = ""
 
-        health = Gtk.Box(spacing=24, margin_start=18, margin_end=18, margin_top=12, margin_bottom=12)
+        # The measurement bar.
+        bar = Gtk.Box(spacing=28)
+        bar.add_css_class("screen")
+        bar.add_css_class("measure-bar")
         self.stats = {}
-        for key, caption, chars in (("fps", "Frames a second", 7), ("load", "Bus load", 7),
-                                    ("errors", "Error events", 8), ("cause", "Likely cause", 22),
-                                    ("overflows", "Queue full", 6), ("missed", "Frames missed", 7),
-                                    ("lost", "Lost on USB", 7)):
-            box, value = stat(caption, chars)
-            health.append(box)
-            self.stats[key] = value
-        self.append(health)
-        self.append(Gtk.Separator())
+        for key, caption, unit, chars in (("fps", "Frames", "/s", 6), ("load", "Bus load", "%", 6),
+                                          ("errors", "Error events", "", 6), ("cause", "Likely cause", "", 22),
+                                          ("overflows", "Queue full", "", 5), ("missed", "Frames missed", "", 6),
+                                          ("lost", "Lost on USB", "", 6)):
+            r = Readout(caption, unit, chars, size="large" if key in ("fps", "load") else None)
+            if key == "cause":
+                r.set_hexpand(True)
+            bar.append(r)
+            self.stats[key] = r.value
+        self.append(bar)
 
         vpaned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, vexpand=True, wide_handle=True,
                            shrink_start_child=False, shrink_end_child=False)
         hpaned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True,
-                           shrink_start_child=False, shrink_end_child=False, position=760)
+                           shrink_start_child=False, shrink_end_child=False, position=780)
 
-        ids_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=12, margin_top=8)
+        # The IDs and the graph.
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=12, margin_top=10,
+                       margin_bottom=6, margin_end=4)
+        ids = Screen("IDs", spacing=6)
+        ids.set_vexpand(True)
         self.ids_head = mono()
-        self.ids_head.set_markup("<b>" + esc(f"{'ID':>8}  {'Count':>8} {'Rate/s':>7} {'Period':>7} "
-                                              f"{'Jitter':>6}  Data") + "</b>")
+        self.ids_head.remove_css_class("monospace")
+        self.ids_head.add_css_class("id-head")
+        self.ids_head.set_markup(esc(f"{BLANK}{'ID':>8}  {'Count':>8} {'Rate/s':>7} {'Period':>7} "
+                                     f"{'Jitter':>6}  Data"))
         self.ids = mono(0)
+        self.ids.add_css_class("id-table")
         scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True, child=self.ids)
-        ids_box.append(self.ids_head)
-        ids_box.append(scroll)
-        graph_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scroll.add_css_class("screen-scroll")
+        ids.append(self.ids_head)
+        ids.append(scroll)
+        left.append(ids)
+
+        graph = Screen("Graph", spacing=6)
         self.series = Gtk.StringList.new(["Frames a second"])
         self.series_keys = [FPS]
-        self.choose = Gtk.DropDown(model=self.series, halign=Gtk.Align.START)
+        self.choose = Gtk.DropDown(model=self.series, valign=Gtk.Align.CENTER)
+        self.choose.add_css_class("flat")
         self.choose.connect("notify::selected", lambda *_: self._graph_now())
+        graph.head.append(self.choose)
         self.graph = Graph()
-        graph_box.append(self.choose)
-        graph_box.append(self.graph)
-        graph_card = card("Graph", graph_box)[0]
-        graph_card.set_margin_bottom(8)
-        graph_card.set_margin_end(4)
-        ids_box.append(graph_card)
-        hpaned.set_start_child(ids_box)
+        graph.append(self.graph)
+        left.append(graph)
+        errors = Screen("Error events", spacing=6)
+        self.errors = mono(2)
+        errors.append(self.errors)
+        left.append(errors)
+        hpaned.set_start_child(left)
 
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=12, margin_end=12,
-                       margin_top=8, margin_bottom=8)
-        self.values = Gtk.Grid(column_spacing=12, row_spacing=2)
-        values_card, self.values_head = card("Broadcast", self.values)
+        # The broadcast, its timing, the polls and the errors.
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=4, margin_end=12,
+                       margin_top=10, margin_bottom=6)
+        values = Screen("Broadcast")
+        self.values_head = values.title
+        self.values = Gtk.Grid(column_spacing=18, row_spacing=10, column_homogeneous=True)
         self.value_labels = {}
         self.no_values = Gtk.Label(label="No broadcast", xalign=0)
         self.no_values.add_css_class("dim-label")
-        self.values.attach(self.no_values, 0, 0, 2, 1)
-        side.append(values_card)
-        self.timing = mono(2)
-        side.append(card("Broadcast timing", self.timing)[0])
-        self.polls = mono(8)
-        side.append(card("Polls", self.polls)[0])
-        self.errors = mono(2)
-        side.append(card("Error events", self.errors)[0])
+        self.values.attach(self.no_values, 0, 0, 3, 1)
+        values.append(self.values)
+        side.append(values)
+
+        timing = Screen("Broadcast timing")
+        self.timing = Gtk.Grid(column_spacing=18, row_spacing=10, column_homogeneous=True)
+        self.row_periods = {}
+        self.late = Readout("Late", "", 5, size="small")
+        self.gaps = Readout("Gaps", "", 5, size="small")
+        self.timing.attach(self.late, 0, 1, 1, 1)
+        self.timing.attach(self.gaps, 1, 1, 1, 1)
+        timing.append(self.timing)
+        side.append(timing)
+
+        polls = Screen("Polls")
+        self.poll_counts = Readouts(("Requests", "Replies", "Unanswered", "Identify"), columns=4, chars=5)
+        for r in self.poll_counts.readouts.values():
+            r.add_css_class("small")
+        self.polls = mono(4)
+        polls.append(self.poll_counts)
+        polls.append(self.polls)
+        side.append(polls)
+
         hpaned.set_end_child(Gtk.ScrolledWindow(child=side, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                                width_request=380))
+                                                width_request=400))
         vpaned.set_start_child(hpaned)
 
+        # The trace.
         trace = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=12, margin_end=12,
-                        margin_top=6, margin_bottom=6)
-        bar = Gtk.Box(spacing=8)
+                        margin_top=6, margin_bottom=10)
+        tbar = Gtk.Box(spacing=8)
         title = Gtk.Label(label="Trace", xalign=0)
         title.add_css_class("heading")
-        bar.append(title)
+        tbar.append(title)
         self.search = Gtk.SearchEntry(placeholder_text="ID or bytes", width_chars=24)
+        self.search.add_css_class("mono")
         self.search.connect("search-changed", self._filtered)
-        bar.append(self.search)
+        tbar.append(self.search)
         self.pause = Gtk.ToggleButton(label="Pause", tooltip_text="Pause the trace (Ctrl+P)")
         self.pause.connect("toggled", lambda b: setattr(self, "paused", b.get_active()))
-        bar.append(self.pause)
+        tbar.append(self.pause)
         clear = Gtk.Button(label="Clear")
         clear.connect("clicked", lambda _b: self.buffer.set_text(""))
-        bar.append(clear)
-        trace.append(bar)
-        self.text = Gtk.TextView(editable=False, cursor_visible=False, monospace=True)
+        tbar.append(clear)
+        trace.append(tbar)
+        self.text = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, left_margin=10,
+                                 top_margin=6, bottom_margin=6)
+        self.text.add_css_class("trace")
         self.buffer = self.text.get_buffer()
         self.trace_scroll = Gtk.ScrolledWindow(vexpand=True, child=self.text, min_content_height=120)
+        self.trace_scroll.add_css_class("screen")
+        self.trace_scroll.add_css_class("screen-scroll")
         trace.append(self.trace_scroll)
         vpaned.set_end_child(trace)
-        vpaned.set_position(470)
+        vpaned.set_position(520)
         self.append(vpaned)
         self._last_snap = None
 
@@ -185,7 +210,7 @@ class WatchPage(Gtk.Box):
         self._last_snap = snap
         st = self.stats
         st["fps"].set_label(f"{snap['fps']}")
-        st["load"].set_label(f"{snap['load'] * 100:.1f} %")
+        st["load"].set_label(f"{snap['load'] * 100:.1f}")
         st["errors"].set_label(f"{snap['error_total']}")
         st["cause"].set_label(snap["cause"] or "–")
         st["overflows"].set_label(f"{snap['overflows']}")
@@ -205,8 +230,8 @@ class WatchPage(Gtk.Box):
             per = num(r["period_ms"], "ms") if r["period_ms"] is not None else "–"
             jit = num(r["jitter_ms"]) if r["jitter_ms"] is not None else "–"
             line = esc(f"{fmt_id(r['id'], r['ext']):>8}  {r['count']:>8} {r['rate']:>7.1f} {per:>7} {jit:>6}  ")
-            rows.append(line + data_markup(r["data"], r["changed"]))
-        self.ids.set_markup("\n".join(rows) if rows else "<i>No frames yet</i>")
+            rows.append(mark(r["id"], r["ext"]) + line + data_markup(r["data"], r["changed"]))
+        self.ids.set_markup("\n".join(rows) if rows else '<span alpha="60%">No frames yet</span>')
 
     def _values(self, snap):
         seen = {}
@@ -215,9 +240,8 @@ class WatchPage(Gtk.Box):
         self.no_values.set_visible(not seen)
         if not seen:
             self.values_head.set_label("Broadcast")
-            for name, val in self.value_labels.values():
-                name.set_visible(False)
-                val.set_visible(False)
+            for readout, _val in self.value_labels.values():
+                readout.set_visible(False)
             return
         pname = max(seen, key=lambda p: len(seen[p]))
         p = ecu.PROFILES[pname]
@@ -225,44 +249,47 @@ class WatchPage(Gtk.Box):
         for i, v in enumerate(p.values):
             key = (pname, v.name)
             if key not in self.value_labels:
-                name = Gtk.Label(label=v.name, xalign=0)
-                val = Gtk.Label(label="–", xalign=1, width_chars=10)
-                val.add_css_class("numeric")
-                self.values.attach(name, 0, i + 1, 1, 1)
-                self.values.attach(val, 1, i + 1, 1, 1)
-                self.value_labels[key] = (name, val)
+                readout = Readout(v.name, v.units, 6)
+                self.values.attach(readout, i % 3, 1 + i // 3, 1, 1)
+                self.value_labels[key] = (readout, readout.value)
                 if key not in self.series_keys:
                     self.series_keys.append(key)
                     self.series.append(f"{v.name} ({pname})")
             got = seen[pname].get(v.name)
             stale = got is None or snap["now"] - got[1] > 1.0
-            self.value_labels[key][1].set_label(num(got[0], v.units) if got else "–")
-            self.value_labels[key][1].set_opacity(0.5 if stale else 1.0)
-        for key, (name, val) in self.value_labels.items():
-            vis = key[0] == pname
-            name.set_visible(vis)
-            val.set_visible(vis)
+            self.value_labels[key][0].set(num(got[0]) if got else "–", stale)
+        for key, (readout, _val) in self.value_labels.items():
+            readout.set_visible(key[0] == pname)
 
     def _timing(self, snap):
         t = snap["timing"]
-        if not t["rows"]:
-            self.timing.set_markup("<i>No broadcast</i>")
-            return
-        rows = "  ".join(f"{r}: {ms:.1f}" for r, ms in t["rows"].items())
-        self.timing.set_markup(esc(f"Row period, ms  {rows}\nLate {t['late']}   Gaps {t['gaps']}"))
+        new = [row for row in t["rows"] if row not in self.row_periods]
+        if new:
+            for r in self.row_periods.values():
+                self.timing.remove(r)
+            for row in new:
+                self.row_periods[row] = Readout(f"Row {row}", "ms", 5, size="small")
+            for n, row in enumerate(sorted(self.row_periods)):      # in row order, whatever came first
+                self.timing.attach(self.row_periods[row], n % 4, 2 + n // 4, 1, 1)
+        for row, r in self.row_periods.items():
+            ms = t["rows"].get(row)
+            r.set("–" if ms is None else f"{ms:.1f}")
+        self.late.set(f"{t['late']}" if t["rows"] else "–")
+        self.gaps.set(f"{t['gaps']}" if t["rows"] else "–")
 
     def _polls(self, snap):
         p = snap["polls"]
-        lines = [f"Requests {p['requests']}  Replies {p['replies']}  Unanswered {p['unanswered']}  "
-                 f"Identify {p['identify']}"]
-        for q in reversed(p["recent"][-6:]):
+        self.poll_counts.show({"Requests": p["requests"], "Replies": p["replies"], "Unanswered": p["unanswered"],
+                               "Identify": p["identify"]})
+        lines = []
+        for q in reversed(p["recent"][-4:]):
             page = "identify" if q["page"] == "identify" else f"{q['page']:02X}" if isinstance(q["page"], int) else "?"
             addrs = " ".join(f"{a:02X}" for a in q["addresses"][:8])
             reply = q["reply"]
             got = "masked" if reply == "masked" else "no reply" if reply is None else " ".join(f"{b:02X}" for b in reply[:8])
             delay = f"{q['delay_ms']:.1f} ms" if q["delay_ms"] is not None else ""
-            lines.append(f"{page:>8} {addrs:<23} → {got:<23} {delay}")
-        self.polls.set_markup(esc("\n".join(lines)))
+            lines.append(f"{page:>8} {addrs:<14} → {got:<14} {delay:>8}")
+        self.polls.set_markup(esc("\n".join(lines)) if lines else '<span alpha="60%">No polls</span>')
 
     def _errors(self, snap):
         e = snap["errors"]
@@ -276,7 +303,8 @@ class WatchPage(Gtk.Box):
             return
         key = keys[0]
         units = "frames/s" if key == FPS else ecu.PROFILES[key[0]].by_name[key[1]].units
-        self.graph.show(snap["series"].get(key, []), snap["now"] if key == FPS else self._latest(snap, key), units)
+        self.graph.show(snap["series"].get(key, []), snap["now"] if key == FPS else self._latest(snap, key), units,
+                        None if key == FPS else BROADCAST)       # a broadcast value wears the broadcast's colour
 
     def _latest(self, snap, key):
         got = snap["values"].get(key)
@@ -296,12 +324,13 @@ class WatchPage(Gtk.Box):
             ident = fmt_id(cid, ext).strip()
             if f and f not in ident and f not in data_s.replace(" ", "") and f not in data_s:
                 continue
-            lines.append(f"{time.strftime('%H:%M:%S', time.localtime(t))}.{int(t % 1 * 1000):03d}  "
-                         f"{ident:>8}  [{dlc}]  {data_s}")
+            stamp = f"{time.strftime('%H:%M:%S', time.localtime(t))}.{int(t % 1 * 1000):03d}"
+            lines.append(f'<span alpha="55%">{stamp}</span>  {mark(cid, ext)}{ident:>8}  '
+                         f'<span alpha="55%">[{dlc}]</span>  {esc(data_s)}')
         if not lines:
             return
         end = self.buffer.get_end_iter()
-        self.buffer.insert(end, ("\n" if self.buffer.get_char_count() else "") + "\n".join(lines))
+        self.buffer.insert_markup(end, ("\n" if self.buffer.get_char_count() else "") + "\n".join(lines), -1)
         extra = self.buffer.get_line_count() - TRACE_LINES
         if extra > 0:
             self.buffer.delete(self.buffer.get_start_iter(), self.buffer.get_iter_at_line(extra)[1])

@@ -7,6 +7,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 from canpico import connection, endtoend, flood, recorder, replayer, safety, scenario, simulator
 
 from . import desktop
+from .instrument import Lamp
 from .connect_page import ConnectPage
 from .create_page import CreatePage
 from .record_page import RecordPage
@@ -19,6 +20,19 @@ from .simulate_page import SimulatePage
 from .watch_page import WatchPage
 
 STATE_CLASSES = ("offline", "starting", "listen", "ack", "transmitting", "idle", "stopping")
+STATE_LAMPS = {"offline": "off", "idle": "off", "starting": "warn", "stopping": "warn", "listen": "good",
+               "ack": "warn", "transmitting": "bad"}
+# The pages, grouped by what they do to the bus; those that transmit carry a TX tag.
+GROUPS = (("Bus", ("connect", "watch", "record")),
+          ("Bench", ("replay", "create", "simulate", "flood", "scenarios")),
+          ("Checks", ("compare", "endtoend")))
+TRANSMITS = ("replay", "create", "simulate", "flood", "scenarios", "endtoend")
+
+
+def bus_lamp(state):
+    """The bus's error state as a lamp: active is good, passive a warning, bus off bad."""
+    s = (state or "").lower()
+    return "bad" if "off" in s else "warn" if "passive" in s else "good" if "active" in s else "off"
 CLOSE_LIMIT_S = 10          # the board goes offline by itself 2 s after the laptop goes quiet anyway
 
 
@@ -64,14 +78,23 @@ class Window(Adw.ApplicationWindow):
         self.stack = Adw.ViewStack()
 
         state_box = Gtk.Box(spacing=10, valign=Gtk.Align.CENTER)
-        self.badge = Gtk.Label(label="Offline", width_chars=13, xalign=0.5)
+        state_box.add_css_class("strip")
+        self.mode_lamp = Lamp()
+        self.badge = Gtk.Label(label="Offline", width_chars=13, xalign=0)
         self.badge.add_css_class("badge")
         self.badge.add_css_class("offline")
         self.badge.update_property([Gtk.AccessibleProperty.LABEL], ["Board state: Offline"])
-        self.counters = Gtk.Label(label="TEC –  REC –", width_chars=26, xalign=0)
+        self.mode_lamp.word.set_visible(False)
+        self.mode_lamp.append(self.badge)
+        rule = Gtk.Box()
+        rule.add_css_class("strip-rule")
+        self.bus = Lamp("–", mono=True)
+        self.bus.word.set_width_chars(13)
+        self.bus.update_property([Gtk.AccessibleProperty.LABEL], ["Bus state"])
+        self.counters = Gtk.Label(label="TEC –  REC –", width_chars=17, xalign=0)
         self.counters.add_css_class("counters")
-        state_box.append(self.badge)
-        state_box.append(self.counters)
+        for w in (self.mode_lamp, rule, self.bus, self.counters):
+            state_box.append(w)
         header.pack_start(state_box)
 
         menu = Gio.Menu()
@@ -81,13 +104,17 @@ class Window(Adw.ApplicationWindow):
                                        tooltip_text="Main menu", primary=True))
         self.stop_button = Gtk.Button(label="Stop", action_name="win.stop", tooltip_text="Stop (Ctrl+.)")
         self.stop_button.add_css_class("destructive-action")
+        self.stop_button.add_css_class("stop-button")
         header.pack_end(self.stop_button)
-        bench = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        bench.append(Gtk.Label(label="Bench"))
+        bench = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        bench.add_css_class("bench-box")
+        self.bench_word = Gtk.Label(label="Bench", width_chars=6, xalign=0)
+        bench.append(self.bench_word)
         self.bench = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Arm bench mode for this connection")
         self.bench.update_property([Gtk.AccessibleProperty.LABEL], ["Bench mode"])
         self.bench.connect("state-set", self._bench_switched)
         bench.append(self.bench)
+        self.bench_box = bench
         header.pack_end(bench)
 
         self.connect_page = ConnectPage(self)
@@ -173,11 +200,13 @@ class Window(Adw.ApplicationWindow):
         self.badge.add_css_class(state)
         name = connection.STATE_NAMES[state]
         self.badge.set_label(name)
+        self.mode_lamp.set_state(STATE_LAMPS.get(state, "off"))
         self.badge.update_property([Gtk.AccessibleProperty.LABEL], [f"Board state: {name}"])
         if reason:
             self.status.set_label(reason)
         if state == "offline":
             self.counters.set_label("TEC –  REC –")
+            self.bus.set_state("off", "–")
             self.record_page.on_offline()
             self.replay_page.on_offline()
             self.create_page.on_offline()
@@ -202,12 +231,24 @@ class Window(Adw.ApplicationWindow):
     def on_armed(self, armed):
         self.bench.set_state(armed)
         self.bench.set_active(armed)
+        self._show_armed()
         self._update_controls()
+
+    def _show_armed(self):
+        """Armed shows in the header and on every page that transmits."""
+        armed = self.conn is not None and self.conn.connected and self.conn.armed
+        self.bench_word.set_label("Armed" if armed else "Bench")
+        for w in [self.bench_box] + list(self.tx_tags.values()):
+            if armed:
+                w.add_css_class("armed")
+            else:
+                w.remove_css_class("armed")
 
     def _update_controls(self):
         on = self.connected
         self.stop_button.set_sensitive(on)
         self.bench.set_sensitive(on and self.conn.state in ("listen", "ack", "transmitting", "idle"))
+        self._show_armed()
         self.connect_page.update(self.conn)
         self.record_page.update(self.conn)
         self.replay_page.update(self.conn)
@@ -223,7 +264,8 @@ class Window(Adw.ApplicationWindow):
             snap = self.conn.monitor.snapshot(since=self.watch_page.seq, series=self.watch_page.wanted())
             st = snap["status"]
             if self.connected and st["tec"] is not None:
-                self.counters.set_label(f"TEC {st['tec']}  REC {st['rec']}  {st['state'] or ''}".rstrip())
+                self.counters.set_label(f"TEC {st['tec']}  REC {st['rec']}")
+                self.bus.set_state(bus_lamp(st["state"]), (st["state"] or "–").capitalize())
         self.watch_page.refresh(snap)
         self.record_page.refresh()
         if self.closing and (not self.connected or GLib.get_monotonic_time() > self._close_deadline):
@@ -238,14 +280,31 @@ class Window(Adw.ApplicationWindow):
         self.page_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         self.page_list.add_css_class("navigation-sidebar")
         self._page_names = []
-        pages = self.stack.get_pages()
-        for i in range(pages.get_n_items()):
-            page = pages.get_item(i)
-            row = Gtk.Box(spacing=12, margin_top=6, margin_bottom=6, margin_start=6)
-            row.append(Gtk.Image(icon_name=page.get_icon_name()))
-            row.append(Gtk.Label(label=page.get_title(), xalign=0))
-            self.page_list.append(row)
-            self._page_names.append(page.get_name())
+        self.tx_tags = {}
+        headings = {names[0]: title for title, names in GROUPS}
+        pages = {p.get_name(): p for p in self.stack.get_pages()}
+        for _title, names in GROUPS:
+            for name in names:
+                page = pages[name]
+                row = Gtk.Box(spacing=12, margin_top=4, margin_bottom=4, margin_start=6, margin_end=4)
+                row.append(Gtk.Image(icon_name=page.get_icon_name()))
+                row.append(Gtk.Label(label=page.get_title(), xalign=0, hexpand=True))
+                if name in TRANSMITS:
+                    tag = Gtk.Label(label="TX", valign=Gtk.Align.CENTER, tooltip_text="Transmits: bench only")
+                    tag.add_css_class("tx-tag")
+                    row.append(tag)
+                    self.tx_tags[name] = tag
+                self.page_list.append(row)
+                self._page_names.append(name)
+        heads = {}
+
+        def header(row, _before):
+            name = self._page_names[row.get_index()]
+            if name in headings and row.get_header() is None:
+                head = heads.setdefault(name, Gtk.Label(label=headings[name], xalign=0))
+                head.add_css_class("nav-heading")
+                row.set_header(head)
+        self.page_list.set_header_func(header)
         self.page_list.connect("row-selected", self._page_chosen)
         self.stack.connect("notify::visible-child-name", lambda *_: self._show_page())
         self._show_page()

@@ -10,6 +10,7 @@ from gi.repository import Adw, Gtk
 from canpico import connection, create, ecu, faults, safety, simulator
 
 from .columns import Columns
+from .instrument import Readouts, Screen, StateLine, action, run_button, why_not
 from .replay_page import end_text, id_text
 
 CARS = ("420R", "620R")
@@ -23,23 +24,13 @@ SHOWN = (("Engine speed", "rpm", 0), ("Coolant temperature", "°C", 1), ("Air te
          ("Ignition advance", "°", 1), ("Injection time", "ms", 2), ("Lambda", "", 2))
 
 
-class Rows:
-    """Rows of a name and a number on the right, fixed in place: – when there's nothing."""
+class Rows(Readouts):
+    """Readouts of a name and a number, fixed in place: – when there's nothing. A name keeps its
+    unit after a comma."""
 
-    def __init__(self, group, names):
-        self.labels = {}
-        for name in names:
-            row = Adw.ActionRow(title=name)
-            label = Gtk.Label(label="–", xalign=1, width_chars=10)
-            label.add_css_class("numeric")
-            row.add_suffix(label)
-            group.add(row)
-            self.labels[name] = label
-
-    def show(self, values):
-        for name, label in self.labels.items():
-            v = values.get(name)
-            label.set_label("–" if v is None else v if isinstance(v, str) else f"{v:,}")
+    def __init__(self, parent, names, columns=3, unit=""):
+        super().__init__(names, columns=columns, unit=unit)
+        parent.append(self)
 
 
 class SimulatePage(Columns):
@@ -88,24 +79,18 @@ class SimulatePage(Columns):
             fault.add(r)
         self.left.append(fault)
 
-        self.button = Gtk.Button(label="Simulate", halign=Gtk.Align.CENTER, width_request=200,
-                                 tooltip_text="Send the broadcast and answer read requests")
-        self.button.add_css_class("pill")
-        self.button.add_css_class("suggested-action")
+        self.button = run_button("Simulate", "Send the broadcast and answer read requests")
         self.button.connect("clicked", lambda _b: self.toggle())
-        self.right.append(self.button)
+        box, self.interlock = action(self.button)
+        self.right.append(box)
 
-        now = Adw.PreferencesGroup(title="Simulator")
-        self.state_row = Adw.ActionRow(title="Idle", subtitle="–")
-        self.state_row.set_subtitle_lines(2)
-        now.add(self.state_row)
+        now = Screen("Simulator", tag="Bench only", tag_tip="Transmits on the ECU's IDs")
+        self.state_row = StateLine("Idle", "–", lines=2)
+        now.append(self.state_row)
         self.counts = Rows(now, COUNTS)
-        bench = Adw.ActionRow(title="Bench only", subtitle="Transmits on the ECU's IDs")
-        bench.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
-        now.add(bench)
         self.right.append(now)
 
-        sending = Adw.PreferencesGroup(title="Sending")
+        sending = Screen("Sending")
         self.shown = Rows(sending, [f"{n}, {u}" if u else n for n, u, _ in SHOWN])
         self.right.append(sending)
         self._kind_changed()
@@ -252,6 +237,8 @@ class SimulatePage(Columns):
         self.button.add_css_class("destructive-action" if self.running else "suggested-action")
         can_start = armed and not busy and conn.state in ("listen", "ack") and self.broadcast_id() is not None
         self.button.set_sensitive(self.running or bool(can_start))
+        self.interlock.show(None if self.running or can_start else why_not(conn) or (
+            "The broadcast ID isn't hex" if self.broadcast_id() is None else "Busy"))
         for w in (self.car, self.values, self.bid):
             w.set_sensitive(not self.running)
         try:
