@@ -232,8 +232,9 @@ def test_recording_with_a_marker_then_the_counts(win, tmp_path):
     page.name.set_text("bench")
     page.log.set_active(True)
     page.toggle()
+    assert not win.connect_page.mode.get_sensitive()                 # no switching from the moment it's pressed
     assert spin(lambda: page.button.get_label() == "Stop recording")
-    assert not win.connect_page.mode.get_sensitive()                 # no switching while recording
+    assert not win.connect_page.mode.get_sensitive()                 # nor while recording
     send_later(quiet_records(40) + [frame_record(500_000, ecu.BROADCAST_ID, True, False, bytes(8))])
     assert spin(lambda: page.current.stats()["frames"] == 41)
     page.note.set_text("first")

@@ -63,7 +63,8 @@ only the options, the printing and the exit status. The app's,
   more are planned.
 - **Every connection starts listen-only and disarmed.** Switching to acknowledging, or to the
   beacon, restarts the session with the new program: the board goes offline in between.
-  Nothing switches while recording.
+  Nothing switches while recording, from the moment Record is pressed: the session counts a
+  recording it has been asked for before its loop has opened it (#42).
 - **Transmitting** (the bench beacon, Replay, Create's Send, Simulate, Flood and a scenario that
   sends, simulates or floods) needs bench mode armed
   for this connection, after a confirmation that names what will transmit. Then the car guard: 2 s of

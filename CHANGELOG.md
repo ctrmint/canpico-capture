@@ -140,6 +140,9 @@
   stop it cleanly, also when it was started in the background; the CANPico goes offline by
   itself 2 s after the laptop side stops; and the summary says whether the CANPico confirmed
   it's offline, with exit status 1 if it didn't.
+- **Fixed: no switching from the moment Record is pressed (#42, CAP-12).** Until the session
+  had opened the recording, a moment later, the mode could still be switched and the other pages'
+  controls stayed enabled. Main's CI caught it once on a slow runner.
 
 ## 1.0 (2026-11-28)
 
