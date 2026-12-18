@@ -19,17 +19,23 @@ dev = [
 [project.scripts]
 canpico-capture = "canpico_capture:main"
 canpico-replay = "canpico_replay:main"
+canpico-simulate = "canpico_simulate:main"
+canpico-flood = "canpico_flood:main"
+canpico-scenario = "canpico_scenario:main"
+canpico-compare = "canpico_compare:main"
+canpico-endtoend = "canpico_endtoend:main"
 
 # The app needs the system's GTK 4, libadwaita and PyGObject (ADR 0003): not from pip.
 [project.gui-scripts]
 canpico-app = "canpico_app.app:main"
 
 [tool.setuptools]
-py-modules = ["canpico_capture", "canpico_replay"]
+py-modules = ["canpico_capture", "canpico_replay", "canpico_simulate", "canpico_flood", "canpico_scenario",
+              "canpico_compare", "canpico_endtoend"]
 packages = ["canpico", "canpico_app"]
 
 [tool.setuptools.package-data]
-canpico_app = ["*.css"]
+canpico_app = ["*.css", "icons/hicolor/*/apps/*.svg"]
 
 [tool.pytest.ini_options]
 # PyGObject's own asyncio hooks warn under Python 3.14; nothing here to change.

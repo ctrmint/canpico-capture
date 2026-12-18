@@ -1,9 +1,9 @@
-"""The application: one window, the shortcuts, the style, and offline on SIGINT, SIGTERM or SIGHUP."""
+"""The application: one window, the shortcuts, the style, the icon, and offline on SIGINT, SIGTERM or
+SIGHUP."""
 from __future__ import annotations
 
 import signal
 import sys
-from importlib import metadata
 from pathlib import Path
 
 import gi
@@ -12,9 +12,12 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
+from canpico import scenario  # noqa: E402
+
+from . import desktop  # noqa: E402
 from .window import Window  # noqa: E402
 
-APP_ID = "io.github.ctrmint.CANPico"
+APP_ID = desktop.APP_ID
 ACCELS = {
     "win.stop": ["<Control>period"],
     "win.connect-toggle": ["<Control>Return"],
@@ -37,10 +40,8 @@ ACCELS = {
 
 
 def version():
-    try:
-        return metadata.version("canpico-capture")
-    except metadata.PackageNotFoundError:
-        return "unknown"
+    """As the scenario reports give it: the clone's version and commit."""
+    return scenario.version()
 
 
 class App(Adw.Application):
@@ -57,6 +58,9 @@ class App(Adw.Application):
         css.load_from_path(str(Path(__file__).with_name("style.css")))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        # The icon from the clone, installed or not (#40).
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(str(desktop.ICONS))
+        Gtk.Window.set_default_icon_name(APP_ID)
         quit_ = Gio.SimpleAction(name="quit")
         quit_.connect("activate", lambda *_: self.quit_offline())
         self.add_action(quit_)

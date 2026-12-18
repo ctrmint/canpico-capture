@@ -6,6 +6,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 
 from canpico import connection, endtoend, flood, recorder, replayer, safety, scenario, simulator
 
+from . import desktop
 from .connect_page import ConnectPage
 from .create_page import CreatePage
 from .record_page import RecordPage
@@ -100,7 +101,7 @@ class Window(Adw.ApplicationWindow):
         self.compare_page = ComparePage(self)
         self.endtoend_page = EndToEndPage(self)
         self.stack.add_titled_with_icon(self.connect_page, "connect", "Connect", "network-wired-symbolic")
-        self.stack.add_titled_with_icon(self.watch_page, "watch", "Watch", "utilities-system-monitor-symbolic")
+        self.stack.add_titled_with_icon(self.watch_page, "watch", "Watch", "view-reveal-symbolic")      # #40: Adwaita 50 has no system-monitor icon
         self.stack.add_titled_with_icon(self.record_page, "record", "Record", "media-record-symbolic")
         self.stack.add_titled_with_icon(self.replay_page, "replay", "Replay", "media-playback-start-symbolic")
         self.stack.add_titled_with_icon(self.create_page, "create", "Create", "document-edit-symbolic")
@@ -326,7 +327,7 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _about(self):
-        Adw.AboutDialog(application_name="CANPico", application_icon="network-wired-symbolic",
+        Adw.AboutDialog(application_name="CANPico", application_icon=desktop.APP_ID,
                         version=self.get_application().version, comments="Watch, record, replay, simulate, flood and test a CAN bus",
                         website="https://github.com/ctrmint/canpico-capture").present(self)
 

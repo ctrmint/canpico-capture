@@ -125,6 +125,28 @@ def test_it_opens_offline_with_transmitting_greyed_out(win):
     assert not win.record_page.button.get_sensitive()
 
 
+def test_the_apps_icon(win):
+    """#40: the icon comes from the clone, installed or not, for the window and the About dialog."""
+    from canpico_app import desktop
+    theme = Gtk.IconTheme.get_for_display(win.get_display())
+    assert theme.has_icon(desktop.APP_ID) and theme.has_icon(desktop.APP_ID + "-symbolic")
+    assert Gtk.Window.get_default_icon_name() == desktop.APP_ID
+    icon = theme.lookup_icon(desktop.APP_ID, None, 128, 1, Gtk.TextDirection.NONE, 0)
+    assert icon.get_file().get_path() == str(desktop.ICONS / desktop.ICON_FILES[0])
+
+
+def test_every_icon_the_app_names_is_in_the_theme(win):
+    """#40: an icon theme can lack a name (Adwaita 50 has no utilities-system-monitor-symbolic, which
+    left Watch with the missing-icon picture): each symbolic icon the app names must be there."""
+    import re
+    from pathlib import Path
+    names = set()
+    for f in (Path(__file__).parents[1] / "canpico_app").glob("*.py"):
+        names |= set(re.findall(r'"([a-z0-9.-]+-symbolic)"', f.read_text()))
+    theme = Gtk.IconTheme.get_for_display(win.get_display())
+    assert len(names) > 10 and [n for n in sorted(names) if not theme.has_icon(n)] == []
+
+
 def test_connecting_listens_only_and_watch_shows_the_bus(win):
     connect(win)
     assert b"mode=CAN.LISTEN_ONLY" in FakeCANPico.last.written and b"beacon = True" not in FakeCANPico.last.written

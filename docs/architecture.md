@@ -57,13 +57,30 @@ only the options, the printing and the exit status. The app's,
   or started. A program that didn't start is stopped, and its port freed. A recording whose
   file can't be written stops the CANPico before saying so.
 
-## The app (`canpico_app/`, #22, #24, #26)
+## The app (`canpico_app/`, #22 to #40)
 
 - **The header** always shows the board's state: *Offline*, *Listen only*, *Acknowledging*,
   *Transmitting* or *Idle* (offline between a scenario's steps), from the session's own start, with TEC, REC and the error state from the
   board's status line. Stop (Ctrl+.) and the bench switch are beside it.
-- **The pages are in a sidebar** (#26), Alt+1 onwards: a header has no room for six of them, and
-  more are planned.
+- **The pages are in a sidebar** (#26), Alt+1 to Alt+0: Connect, Watch, Record, Replay, Create,
+  Simulate, Flood, Scenarios, Compare and End to end. A header has no room for ten.
+- **Each page is a class of its own** (`canpico_app/*_page.py`), most of them two columns of
+  preference groups that keep their places (`columns.py`). The window passes each page the
+  connection's state changes and events, and asks each to update its controls. The board's
+  sessions run in the connection's worker, never in a page; only Connect touches the board
+  itself, to list the CANPicos and read one's firmware before connecting.
+- **Light and dark** follow GNOME's style: the CSS (`style.css`) uses only the theme's colours.
+  Every symbolic icon the app names must be in the icon theme (a test checks it: Adwaita 50
+  has no `utilities-system-monitor-symbolic`).
+- **On the desktop** (#40): `canpico_app/desktop.py`, run by `make install-app`, writes
+  `io.github.ctrmint.CANPico.desktop` and the app's icons in `~/.local/share` (or
+  `$XDG_DATA_HOME`), the `Exec` key naming this clone's `./canpico-app`. The file's name is the
+  application's ID, so GNOME matches the window to it. No icon cache is written: GNOME reads
+  that folder without one, and a cache left there would hide icons other programs add later.
+  `make uninstall-app` removes those three files and nothing else. The icons live in the
+  package (`canpico_app/icons`), and the app adds that folder to the icon theme at start, so
+  they show whether it's installed or not. The version in About is the clone's (`pyproject.toml`
+  and its commit), as in the scenario reports.
 - **Every connection starts listen-only and disarmed.** Switching to acknowledging, or to the
   beacon, restarts the session with the new program: the board goes offline in between.
   Nothing switches while recording.

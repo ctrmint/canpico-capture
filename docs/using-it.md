@@ -305,14 +305,14 @@ display on its network shows engine speeds counting up from 1.
 - **On CAN:** the simulated ECU sends the 420R's broadcast (`--car 620R` for the other) with the
   engine speed counting 1, 2, 3, …, one step for each row 1, so a new count every 80 ms. The
   board notes when it sent each.
-- **On this computer:** the node's stream, received as a display receives it, on UDP port 5010
-  (`--stream-port`), by multicast (`--group`, `--interface`) or by unicast with this computer
-  as one of the node's targets. This computer must be on the node's network. It's read with the
+- **On the laptop:** the node's stream, received as a display receives it, on UDP port 5010
+  (`--stream-port`), by multicast (`--group`, `--interface`) or by unicast with the laptop as
+  one of the node's targets. The laptop must be on the node's network. It's read with the
   node's own `tools/c7ns.py`, from its clone beside this one (or `CATERHAM_CAN_NODE`). Nothing is
   sent to the node and no secret is used.
 - **First it waits up to 3 s for the node's STATUS:** with none, it says so and the CANPico
   never transmits. It prints the node's version, mode and broadcast before and after.
-- **One clock:** the board's times are carried onto this computer's by its status lines, so the
+- **One clock:** the board's times are carried onto the laptop's by its status lines, so the
   delays are measured on one clock. They read low by the least USB delay, about a millisecond.
 - **The delay** is from each count's CAN frame to the first VALUES datagram showing it: earliest,
   5 %, median, 95 % and latest. The node sends VALUES every 50 ms, so up to 50 ms of it is the
@@ -342,8 +342,15 @@ python3 <caterham-420r-ecu skill>/scripts/mbetool.py easimap-trace --ec2 <defini
 sudo dnf install gtk4 libadwaita python3-gobject   # Fedora, once
 make venv                                          # sees the system's GTK
 ./canpico-app
+make install-app                                   # CANPico in GNOME's app grid, run from this clone
 ```
 
+![The Watch page: frames per ID, the 420R's broadcast decoded, the engine speed's graph, the node's polls and the trace, from made-up data](images/app-watch.png)
+
+- **In the app grid:** `make install-app` puts CANPico in GNOME's app grid and dash, with its
+  icon. It still runs from this clone, so run `make uninstall-app` before moving or deleting the
+  clone. Both touch only `~/.local/share`; neither needs root.
+- **Light or dark:** it follows GNOME's style.
 - **Connect:** choose the board and the bitrate, then Connect. Every connection starts
   listen-only. *Mode* switches to acknowledging; the header always says which it is, with the
   controller's TEC and REC.
@@ -387,6 +394,7 @@ make venv                                          # sees the system's GTK
 - **No ECU writes:** on the ECU's request ID `0x0CBE1101`, only read requests are ever sent.
   Create refuses anything else there; Replay and `./replay` leave it out and count it.
 - **Stop** (Ctrl+.) takes the CANPico offline. Closing the window waits for it.
+- **About** (in the menu) gives the version and the clone's commit.
 
 | Shortcut | Does |
 |---|---|
@@ -398,6 +406,20 @@ make venv                                          # sees the system's GTK
 | Alt+1 to Alt+9 | Connect, Watch, Record, Replay, Create, Simulate, Flood, Scenarios, Compare |
 | Alt+0 | End to end |
 | Ctrl+Q | Quit |
+
+### The pages
+
+These come from made-up data: the tests' fake CANPico, made-up files and a made-up node stream.
+
+![Connect: the board, its firmware and access, the bitrate and the mode, and the wiring card](images/app-connect.png)
+
+![Simulate, running: the car, the values, the broadcast ID, the answers, faults, and the counts](images/app-simulate.png)
+
+![Scenarios: the starter set, with what each needs and the device's mode, and the steps](images/app-scenarios.png)
+
+![Compare: a node's log against a recording, with the frames missing and the timing](images/app-compare.png)
+
+![End to end: the counts, lost or in order, and the delay from CAN to the stream](images/app-endtoend.png)
 
 ## Troubleshooting
 
