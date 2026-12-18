@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **On the desktop (#40):** `make install-app` puts CANPico in GNOME's app grid with its own icon,
+  still run from the clone; `make uninstall-app` takes it away. About gives the clone's version
+  and commit.
+- **The Watch page's icon** was missing on Adwaita 50, which has no
+  `utilities-system-monitor-symbolic`: it's an eye now, and a test checks every icon the app names.
+- **Every command is in the package** (`pyproject.toml`), and the docs show each page, from made-up
+  data.
 - **End to end over Wi-Fi (#38, CAP-20; bench only):** `./endtoend --bench` and an **End to end**
   page measure a caterham-can-node from its CAN input to its stream.
   - **On CAN,** the simulated ECU counts row 1's engine speed, 1, 2, 3, …, and the board notes

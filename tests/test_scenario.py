@@ -540,6 +540,13 @@ def test_the_version_names_the_clone():
         assert v and "(" not in v
 
 
+def test_the_version_is_the_clones():
+    """From the clone's pyproject.toml, which an editable install's metadata can lag behind."""
+    import re
+    want = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text()).group(1)
+    assert scenario.version().split(" ")[0] == want
+
+
 def test_the_version_with_and_without_git(monkeypatch):
     class Ran:
         returncode, stdout = 0, "v1.0-19-gcd26643-dirty\n"

@@ -640,13 +640,22 @@ class Report:
 
 
 def version():
-    """canpico-capture's version, and the clone's commit when it runs from one: for the reports."""
-    try:
-        from importlib import metadata
-        v = metadata.version("canpico-capture")
-    except Exception:
-        v = "unknown"
+    """canpico-capture's version, and the clone's commit when it runs from one: for the reports and
+    the app's About. From the clone's pyproject.toml when there is one (an editable install's
+    metadata keeps the version it was installed at), else the installed package's."""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        with open(os.path.join(here, "pyproject.toml"), encoding="utf-8") as f:
+            m = re.search(r'(?m)^version = "([^"]+)"', f.read())
+        v = m.group(1) if m else None
+    except OSError:
+        v = None
+    if v is None:
+        try:
+            from importlib import metadata
+            v = metadata.version("canpico-capture")
+        except Exception:
+            v = "unknown"
     try:
         r = subprocess.run(["git", "-C", here, "describe", "--always", "--dirty"], capture_output=True, text=True,
                            timeout=5)

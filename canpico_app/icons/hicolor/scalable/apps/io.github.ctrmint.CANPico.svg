@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- CANPico (#40): a bench instrument's screen showing a CAN bus's pair of lines, CAN-H rising
+       and CAN-L falling together for each dominant bit. -->
+  <rect x="10" y="20" width="108" height="96" rx="14" fill="#1a5fb4"/>
+  <rect x="10" y="14" width="108" height="96" rx="14" fill="#3584e4"/>
+  <rect x="20" y="24" width="88" height="70" rx="7" fill="#241f31"/>
+  <path d="M20 59h88" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+  <path d="M40 24v70M64 24v70M88 24v70" stroke="#ffffff" stroke-opacity="0.07" stroke-width="2"/>
+  <path d="M28 55h12v-18h10v18h8v-18h18v18h8v-18h6v18h10" fill="none" stroke="#f6d32d" stroke-width="4.5"
+        stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 63h12v18h10v-18h8v18h18v-18h8v18h6v-18h10" fill="none" stroke="#33d17a" stroke-width="4.5"
+        stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

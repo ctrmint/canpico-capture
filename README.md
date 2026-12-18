@@ -36,12 +36,18 @@ make venv                                   # once: a local Python with pyserial
 
 ## The desktop app
 
-`./canpico-app` watches, records and replays a bus in a window, makes up frames, simulates
-the ECU with faults, floods the bus and runs test scenarios, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
-listen-only, and the header always shows whether the CANPico is listening, acknowledging or
-transmitting. Replaying, sending, simulating and flooding need bench mode, armed for each connection. On the ECU's request ID, only read
-requests are ever sent. Details are in
-[docs/using-it.md](docs/using-it.md#the-desktop-app).
+`./canpico-app` watches, records and replays a bus in a window. It also makes up frames,
+simulates the ECU with faults, floods the bus, runs test scenarios, compares a node's log with a
+recording and measures a node end to end. It runs on GNOME, with GTK 4 and libadwaita from the
+system's packages, and `make install-app` puts it in the app grid.
+- **Every connection starts listen-only,** and the header always shows whether the CANPico is
+  listening, acknowledging or transmitting.
+- **Transmitting needs bench mode,** armed for each connection.
+- **On the ECU's request ID, only read requests are ever sent.**
+
+Details are in [docs/using-it.md](docs/using-it.md#the-desktop-app).
+
+![The Watch page, from made-up data](docs/images/app-watch.png)
 
 ## Replay (bench only)
 
@@ -114,7 +120,7 @@ the node's own log reader, from its clone beside this one, and sends nothing. De
 ./endtoend --bench --seconds 60
 ```
 
-The simulated ECU counts the engine speed up from 1 on CAN while this computer receives the node's
+The simulated ECU counts the engine speed up from 1 on CAN while the laptop receives the node's
 Wi-Fi stream, as a display does. It says how long each count took from its CAN frame to the
 stream, and which were lost or came back after a newer one. **It transmits rows numbered 1 to 4:**
 the CANPico wired to the node on a bench, never to a car. Details are in
@@ -144,5 +150,5 @@ the CANPico wired to the node on a bench, never to a car. Details are in
 - **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap and lost lines, and reads the pcap back. The code the CANPico runs is tested too, under CPython with a stand-in for the board.
 - **The same CANPico** has replayed recorded traffic into the dash and captured the dash's read requests on the bench, using simpler scripts. `./replay` is those scripts made into a tested command; its own hardware check is in the test plan.
 - **It has recorded a live bus:** on 2026-11-27, a Caterham 420R's bus at the OBD port, listen-only, with Easimap reading. The other hardware checks are listed in the [test plan](docs/test-plan.md).
-- **The desktop app** is being built in phases (#14). Its tests drive the real window under a virtual display; it has run on the bench with a CANPico, on a quiet bus.
+- **The desktop app** (#14) has every page planned for it, and its tests drive the real window under a virtual display. Connect, Watch, Record, Replay, Create, Simulate, Flood and Scenarios have run on the bench with a CANPico; End to end hasn't yet. The [test plan](docs/test-plan.md) says what each hardware check covered and what's still to do.
 - **Changes** are listed in [CHANGELOG.md](CHANGELOG.md).
