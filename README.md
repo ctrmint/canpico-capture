@@ -6,7 +6,7 @@ USB. It is **listen-only by default**: the CANPico never drives the bus.
 It was built for the Caterham CAN Logger Display project, to give:
 - **an independent view of the car's bus:** what the ECU, Easimap and the dash actually send;
 - **bench tests of the dash:** recording what it sends, without a commercial USB-CAN adapter;
-- **bench traffic:** `./replay` plays a recording back into a dash or a CAN node, `./simulate` acts as the ECU, answering its read requests, and `./flood` loads the bus up to its limit. All three transmit, so they're **bench only**.
+- **bench traffic:** `./replay` plays a recording back into a dash or a CAN node, `./simulate` acts as the ECU, answering its read requests, with faults if wanted, and `./flood` loads the bus up to its limit. All three transmit, so they're **bench only**.
 
 Wireshark opens the files, and the Caterham ECU skills' `mbetool` reads them:
 `can-summary`, `decode-can` and `easimap-trace`.
@@ -37,7 +37,7 @@ make venv                                   # once: a local Python with pyserial
 ## The desktop app
 
 `./canpico-app` watches, records and replays a bus in a window, makes up frames, simulates
-the ECU, floods the bus and runs test scenarios, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
+the ECU with faults, floods the bus and runs test scenarios, on GNOME (GTK 4 and libadwaita from the system's packages). Every connection starts
 listen-only, and the header always shows whether the CANPico is listening, acknowledging or
 transmitting. Replaying, sending, simulating and flooding need bench mode, armed for each connection. On the ECU's request ID, only read
 requests are ever sent. Details are in
@@ -60,12 +60,16 @@ CANPico offline, even if it's killed. Details are in [docs/using-it.md](docs/usi
 ```bash
 ./simulate --bench                                 # the 420R's broadcast and answers, a made-up drive
 ./simulate --bench --delay-ms 20 --unanswered 10   # slow answers, and some left unanswered
+./simulate --bench --fault "silent at 5 s for 3 s"  # a fault: the broadcast stops for 3 s
 ```
 
 The board keeps the broadcast's timing itself and answers read requests as the ECU does, with the
 variables caterham-can-node polls (its `tools/ecu_sim.py` calls this). It refuses to run without
 `--bench`, goes offline at once if another ECU's traffic appears, and leaves the CANPico offline.
-Details are in [docs/using-it.md](docs/using-it.md#a-simulated-ecu-bench-only).
+`--fault` injects what only the CAN controller can make, each naming what it tests: silence, nothing
+acknowledged, the wrong bitrate, unknown IDs, short, empty or full rows, rows out of order, and late,
+missing or short answers. Details are in [docs/using-it.md](docs/using-it.md#a-simulated-ecu-bench-only)
+and [docs/using-it.md](docs/using-it.md#faults-bench-only).
 
 ## A flood (bench only)
 
@@ -105,7 +109,7 @@ transmits needs `--bench` (or bench mode in the app). Details are in
 
 | Document | What's in it |
 |---|---|
-| [docs/using-it.md](docs/using-it.md) | Connecting on the bench and the car, termination (JP1), recording, replaying, simulating the ECU and flooding on the bench, checking a capture, troubleshooting |
+| [docs/using-it.md](docs/using-it.md) | Connecting on the bench and the car, termination (JP1), recording, replaying, simulating the ECU with faults and flooding on the bench, checking a capture, troubleshooting |
 | [docs/scenarios.md](docs/scenarios.md) | Test scenarios: the format, the starter set, the reports |
 | [docs/architecture.md](docs/architecture.md) | How it works: the recorder on the CANPico, the line protocol, the pcap format, timestamps |
 | [docs/requirements.md](docs/requirements.md) | The requirements, with IDs |

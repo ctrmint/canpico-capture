@@ -1,6 +1,6 @@
 """Test scenarios in text files (CAP-19, #28): steps that listen, acknowledge, send made-up frames,
-simulate the ECU or flood the bus (CAP-17, #30), with checks on what each step counts, and a Markdown and a JSON report of
-every run.
+simulate the ECU, with faults (CAP-18, #32), or flood the bus (CAP-17, #30), with checks on what each step
+counts, and a Markdown and a JSON report of every run.
 
 A scenario (docs/scenarios.md):
 
@@ -31,7 +31,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import create, ecu, flood, recorder, replayer, simulator
+from . import create, ecu, faults, flood, recorder, replayer, simulator
 from .board import BoardError
 from .monitor import Monitor, parse_status
 from .safety import ECU_SEEN, LISTEN
@@ -46,7 +46,7 @@ COUNTS = {                 # what each kind of step counts, for its checks, in r
     "listen": ("heard", "ids", "errors", "missed", "ecu", "tec", "rec"),
     "acknowledge": ("heard", "ids", "errors", "missed", "ecu", "tec", "rec"),
     "send": ("planned", "handed", "sent", "skipped", "late", "refused", "tec", "rec"),
-    "simulate": ("sent", "skipped", "answered", "unanswered", "dropped", "gap", "tec", "rec"),
+    "simulate": ("sent", "skipped", "answered", "unanswered", "dropped", "gap", "held", "faults", "tec", "rec"),
     "flood": ("made", "sent", "skipped", "rate", "tec", "rec"),
     "wait": (),
 }
@@ -57,7 +57,8 @@ WORDS = {"heard": "frames heard", "ids": "IDs heard", "errors": "error events", 
          "ecu": "the ECU's frames", "tec": "TEC", "rec": "REC", "planned": "frames planned",
          "handed": "handed over", "sent": "sent", "skipped": "skipped", "late": "late",
          "refused": "refused", "answered": "answered", "unanswered": "unanswered", "dropped": "dropped",
-         "gap": "longest gap in a request, µs", "made": "frames made", "rate": "frames a second reached"}
+         "gap": "longest gap in a request, µs", "made": "frames made", "rate": "frames a second reached",
+         "held": "held back by faults", "faults": "faults made"}
 
 
 class Invalid(ValueError):
@@ -100,6 +101,8 @@ class Step:
     pace: str | None = None                       # flood: rate, max, load or burst
     load: float | None = None                     # flood: percent of the bus, made a rate at the run's bitrate
     ids_line: int = 0                             # flood: its ids line
+    faults: list = field(default_factory=list)    # simulate: faults.Fault (CAP-18, #32)
+    fault_lines: list = field(default_factory=list)
     checks: list = field(default_factory=list)
 
     @property
@@ -117,7 +120,8 @@ class Step:
                                  f"{self.unanswered}% unanswered" if self.unanswered else None,
                                  "no broadcast" if self.broadcast == "off" else
                                  f"broadcast on {id_text(self.broadcast)}" if self.broadcast else None) if k]
-            return f"Simulate the {self.car} for {s}" + (", " + ", ".join(extra) if extra else "")
+            text = f"Simulate the {self.car} for {s}" + (", " + ", ".join(extra) if extra else "")
+            return text + ("; " + "; ".join(f.describe() for f in self.faults) if self.faults else "")
         if self.kind == "flood":
             p = self.plan
             if p is None:
@@ -318,6 +322,19 @@ def parse_flood_line(words, st, line):
         raise Invalid(f"Line {line}: under a flood step: ids, data, burst or expect")
 
 
+def parse_fault(words, st, line):
+    """A fault line under a simulate step: fault <kind> [<value>] [at <time>] for <time>."""
+    profile = ecu.PROFILES[st.car]
+    broadcast = None if st.broadcast == "off" else st.broadcast or (profile.id, profile.ext)
+    try:
+        f = faults.parse(" ".join(words), bitrate=0, broadcast=broadcast)   # the bitrate is checked when it runs
+    except faults.Invalid as e:
+        raise Invalid(f"Line {line}: {e}") from None
+    if f.at + f.seconds > st.seconds:
+        raise Invalid(f"Line {line}: {f.describe()} ends after the step ({seconds_text(st.seconds)})")
+    return f
+
+
 def parse_step(words, line):
     kind = words[0]
     if kind in ("listen", "acknowledge", "wait"):
@@ -400,9 +417,14 @@ def parse(text, name=""):
                 st.frames.append(parse_frame(words[1:], n))
             elif st.kind == "flood":
                 parse_flood_line(words, st, n)
+            elif words[0] == "fault":
+                if st.kind != "simulate":
+                    raise Invalid(f"Line {n}: fault lines belong under a simulate step")
+                st.faults.append(parse_fault(words[1:], st, n))
+                st.fault_lines.append(n)
             else:
-                raise Invalid(f"Line {n}: under a step: expect, frame under send, or ids, data and burst under "
-                              "flood")
+                raise Invalid(f"Line {n}: under a step: expect, frame under send, ids, data and burst under "
+                              "flood, or fault under simulate")
             continue
         steps.append(parse_step(words, n))
     if not head.get("title"):
@@ -419,6 +441,11 @@ def parse(text, name=""):
                 raise Invalid(f"Line {st.line}: {e}") from None
             if n == 0:
                 raise Invalid(f"Line {st.line}: nothing to send in {seconds_text(st.seconds)}")
+        if st.faults:
+            both = faults.overlapping(st.faults)
+            if both:
+                raise Invalid(f"Line {st.fault_lines[st.faults.index(both[1])]}: faults come one at a time: "
+                              f"{both[1].describe()} starts during {both[0].describe()}")
         if st.kind == "flood":
             if not st.ids_line:
                 raise Invalid(f"Line {st.line}: a flood step needs an ids line")
@@ -647,7 +674,13 @@ class Run:
         result, why = "passed", None
         started = time.time()
         self.emit(RunStarted(sc))
-        for i, st in enumerate(sc.steps):
+        for st in sc.steps:
+            for f, n in zip(st.faults, st.fault_lines):
+                try:
+                    f.check(self.bitrate)
+                except faults.Invalid as e:
+                    result, why = "failed", f"Line {n}: {e}."
+        for i, st in enumerate(sc.steps if why is None else ()):
             if self.stop.requested:
                 result, why = "stopped", self.stop.reason + "."
                 break
@@ -760,15 +793,16 @@ class Run:
         bid = st.broadcast if isinstance(st.broadcast, tuple) else None
         sim = simulator.Simulation(self.port, profile, bitrate=self.bitrate, delay_ms=st.delay_ms,
                                    unanswered=st.unanswered, stop=self.stop, broadcast_id=bid, no_ack=NO_ACK,
-                                   on_event=self._progress(i, t0, lambda e: {
+                                   faults=st.faults, on_event=self._progress(i, t0, lambda e: {
                                        "sent": e.sent, "skipped": e.skipped, "answered": e.answered,
-                                       "unanswered": e.unanswered, "dropped": e.dropped}))
+                                       "unanswered": e.unanswered, "dropped": e.dropped, "held": e.held}))
         r = sim.run(update, seconds=st.seconds)
         s = r.state
         status = parse_status(s.get("status", ""))
         counts = {"sent": s.get("sent", 0), "skipped": s.get("skipped", 0), "answered": s.get("answered", 0),
                   "unanswered": s.get("unanswered", 0), "dropped": s.get("dropped", 0),
-                  "gap": s.get("gap_max_us", 0), "tec": status["tec"], "rec": status["rec"]}
+                  "gap": s.get("gap_max_us", 0), "held": s.get("held", 0), "faults": s.get("faults", 0),
+                  "tec": status["tec"], "rec": status["rec"]}
         return self._ended(st, counts, r, t0)
 
     def _flood(self, i, st, t0):

@@ -36,7 +36,8 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
 import canpico_app.record_page as record_page  # noqa: E402
-from canpico import board, create, ecu, safety, scenario  # noqa: E402
+import canpico_app.simulate_page as simulate_page  # noqa: E402
+from canpico import board, create, ecu, faults, safety, scenario  # noqa: E402
 from canpico.files import Frame, load_frames  # noqa: E402
 from canpico_app.app import App  # noqa: E402
 from test_app_core import quiet_records  # noqa: E402
@@ -534,6 +535,41 @@ def test_stop_ends_the_simulator_offline(win):
     assert not win.conn.armed and FakeSim.last.closed
 
 
+def test_a_fault_from_the_simulate_page(win):
+    """CAP-18, #32: the fault's value greyed out when it takes none, an ID that isn't one marked,
+    Inject greyed out, not hidden, until simulating; the fault under way and the frames it held."""
+    page = win.simulate_page
+    kinds = simulate_page.KINDS
+    assert page.fault_kind.get_subtitle() == faults.KINDS[kinds[0]].tests and not page.fault_value.get_sensitive()
+    page.fault_kind.set_selected(kinds.index("unknown"))
+    assert page.fault_value.get_sensitive() and page.fault_value.get_title() == "ID, hex"
+    page.fault_value.set_text("0CBB0001")
+    assert page.fault_value.has_css_class("error")
+    page.fault_value.set_text("18FF0003")
+    assert not page.fault_value.has_css_class("error")
+    assert not page.inject_button.get_sensitive() and page.inject_button.get_visible()
+    armed_and_listening(win)
+    page.bid.set_text("18FF0002")
+    page.toggle()
+    assert spin(lambda: page.running and page.inject_button.get_sensitive())
+    page.fault_kind.set_selected(kinds.index("silent"))
+    page.fault_seconds.set_value(1.5)
+    page.inject()
+    assert spin(lambda: FakeSim.last.faults and FakeSim.last.faults[-1][1] == "F silent 1500")
+    assert spin(lambda: page.counts.labels["Fault"].get_label() == "Silent")
+    page.fault_kind.set_selected(kinds.index("bitrate"))
+    page.fault_value.set_text("500000")
+    assert not page.inject_button.get_sensitive() and page.fault_value.has_css_class("error")   # its own
+    page.fault_value.set_text("250k")
+    page.inject()
+    assert spin(lambda: FakeSim.last.faults[-1][1] == "F bitrate 1500 BITRATE_250K_75")
+    page.toggle()
+    assert spin(lambda: not page.running and not page.inject_button.get_sensitive())
+    assert page.counts.labels["Fault"].get_label() == "None" and win.conn.armed
+    page.inject()
+    assert win.last_refusal == "Not simulating"
+
+
 # Flood (CAP-17, #30).
 
 def test_flood_waits_for_bench_mode_and_takes_a_new_rate(win):
@@ -643,8 +679,8 @@ def test_scenarios_lists_the_starter_set_and_runs_one_that_listens(win, tmp_path
     page = win.scenarios_page
     assert page.folder == str(tmp_path / "recordings" / "reports")
     names = [os.path.basename(p) for p, _ in page.items]
-    assert names == ["acknowledged.scenario", "busy-bus.scenario", "flood.scenario", "node-polling.scenario",
-                     "quiet-bus.scenario"]
+    assert names == ["acknowledged.scenario", "busy-bus.scenario", "flood.scenario", "node-faults.scenario",
+                     "node-polling.scenario", "quiet-bus.scenario"]
     assert page.current().title == "Made-up frames acknowledged" and page.kind_row.get_title() == "Bench only"
     page.select(names.index("quiet-bus.scenario"))
     assert page.kind_row.get_title() == "Listens only" and page.needs_row.get_subtitle().startswith("a CAN node")

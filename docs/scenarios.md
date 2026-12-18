@@ -14,12 +14,13 @@ app's Scenarios page runs them in a window. Every run writes a Markdown report a
 | `acknowledged.scenario` | Sends 100 frames a second on a bench ID for 10 s, then listens for 3 s: every frame sent, none skipped or late, TEC 0, and nothing heard afterwards | A CAN node acknowledging (LISTEN ACK) |
 | `busy-bus.scenario` | Two bench IDs at once, 400 and 100 frames a second, for 10 s: about a fifth of the bus at 500 kbit/s | A CAN node acknowledging (LISTEN ACK) |
 | `flood.scenario` | Floods for 10 s as fast as the bus takes them, 10 s at half the bus on 256 random bench IDs, and 5 s of bursts, then listens for 3 s: more than 20,000 sent at the most, none skipped at a load or in bursts, TEC and REC 0, and nothing heard afterwards | A CAN node or dash acknowledging (LISTEN ACK), nothing else transmitting |
+| `node-faults.scenario` | Simulates the 420R for 40 s with a made-up drive and five faults in its broadcast: silent for 4 s, then rows out of order, short, all `0xFF`, and frames on an unknown ID, 3 s each: all five made, at least 190 rows held back, none skipped, TEC 0 | A CAN node acknowledging (LISTEN ACK), and its display showing made-up values |
 | `node-polling.scenario` | Simulates the 420R for 60 s with a made-up drive: at least 600 read requests answered, none dropped | A CAN node in POLL, and its display showing made-up values |
 
 The bench IDs' byte 0 (`0x21`, `0xA5`) is outside the broadcast's row numbers (1 to 8 and `0xFF`),
-so a CAN node can't take them for an ECU's broadcast. `node-polling` sends on the 420R's own
-broadcast ID, `0x0CBB0001`, so a node streams its made-up values to the display: run it only when
-that's wanted.
+so a CAN node can't take them for an ECU's broadcast. `node-polling` and `node-faults` send on the
+420R's own broadcast ID, `0x0CBB0001`, so a node streams their made-up values to the display: run
+them only when that's wanted.
 
 ## Running them
 
@@ -79,6 +80,24 @@ listen 3 s
 | `flood for <time> at <n> fps\|max\|<n> %`, then an `ids` line, and `data` and `burst` lines if wanted | A flood, as `./flood`: the frames made on the board at that rate, as fast as the bus takes them, or at that share of the bus | Yes |
 | `wait <time>` | Nothing: the CANPico stays offline | No |
 
+Under a `simulate` step, `fault` lines (CAP-18), one at a time, each inside the step:
+
+| Line | Gives |
+|---|---|
+| `fault <kind> [<value>] [at <time>] for <time>` | A fault the CAN controller can make, from `at` (the step's start by default): `silent`, `noack`, `bitrate <bit/s>`, `unknown <ID>`, `short <bytes>`, `zeros`, `ones`, `order`, `late <time>`, `missing` or `cut <bytes>`, as in [using-it.md](using-it.md#faults-bench-only) |
+
+```text
+simulate 420R for 20 s broadcast 18FF0002
+  fault silent at 5 s for 3 s
+  fault late 300 ms at 10 s for 5 s
+  expect faults = 2
+  expect held > 100
+```
+
+A fault that doesn't fit the step, overlaps another, or is on one of the ECU's IDs or the
+broadcast's own is refused when the file is read; a `bitrate` fault at the run's own bitrate is
+refused when it runs, before any step.
+
 Under a `flood` step:
 
 | Line | Gives |
@@ -112,7 +131,7 @@ each step has:
 |---|---|
 | `listen`, `acknowledge` | `heard` (frames), `heard <ID>` (frames on that ID), `ids`, `errors` (error events), `missed` (frames the board couldn't keep), `ecu` (the ECU's frames), `tec`, `rec` |
 | `send` | `planned`, `handed` (to the board), `sent`, `skipped`, `late`, `refused`, `tec`, `rec` |
-| `simulate` | `sent`, `skipped`, `answered`, `unanswered`, `dropped`, `gap` (the longest gap in a request, µs), `tec`, `rec` |
+| `simulate` | `sent`, `skipped`, `answered`, `unanswered`, `dropped`, `gap` (the longest gap in a request, µs), `held` (frames held back by faults), `faults` (faults made), `tec`, `rec` |
 | `flood` | `made`, `sent`, `skipped`, `rate` (frames a second reached, from the board's transmit times), `tec`, `rec` |
 
 `expect sent = all` in a `send` step means every frame planned. TEC and REC are the controller's

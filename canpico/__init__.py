@@ -21,6 +21,7 @@ safety     arming per connection and the car guard
 connection one board as the app uses it: sessions in a worker thread, Stop, always offline
 create     made-up frames and a car's broadcast, written as a recording or sent
 simulator  the simulated ECU (BENCH ONLY: it transmits)
+faults     faults the controller can make, injected into the simulated ECU (BENCH ONLY)
 flood      frames made on the board at a rate, in bursts or as fast as the bus takes them (BENCH ONLY)
 scenario   test scenarios: steps, checks and reports (BENCH ONLY for those that transmit)
 """

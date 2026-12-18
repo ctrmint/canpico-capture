@@ -84,12 +84,15 @@ def isotp_feed(st, d):
             return bytes(st[0])
     return None
 
-def reply_frames(mem, msg):
-    # A read request's answer as 8-byte frames, or [] if msg isn't a read request.
+def reply_frames(mem, msg, cut=0):
+    # A read request's answer as 8-byte frames, or [] if msg isn't a read request. cut: the last
+    # bytes left out (a fault), never the 0x81.
     if len(msg) < 7 or msg[0] != 1 or msg[1] or msg[2] or msg[3] or msg[4]:
         return []
     page = msg[5]
     p = bytes([0x81]) + bytes([mem.get((page << 8) | a, 0) for a in msg[6:]])
+    if cut:
+        p = p[:max(1, len(p) - cut)]
     if len(p) <= 7:
         return [bytes([len(p)]) + p + bytes(7 - len(p))]
     out = [bytes([0x10 | (len(p) >> 8), len(p) & 255]) + p[:6]]
@@ -113,25 +116,32 @@ assert "{" not in SHARED and "}" not in SHARED          # CODE goes through str.
 # Each row's frame is built when the row arrives, and the garbage is collected in the gap too, so
 # neither pauses a cycle. Answers go out at once, whenever a request arrives. Lines in:  R <row> <hex of 8 bytes> (a broadcast row), M <hex of page,
 # address, byte triples> (memory), C <delay ms> <unanswered %> (the replies), T <id hex> <1|0>
-# <hex> (one frame now), K (keep-alive), END.  Lines out:  READY, S <sent> <skipped> <answered>
-# <unanswered> <dropped> <gap max us> <gap mean us> <status> every 0.5 s, OFFLINE end|quiet|ecu.
+# <hex> (one frame now), F <fault> <ms> [<value>...] (a fault, canpico/faults.py, ended by the board
+# itself), K (keep-alive), END.  Lines out:  READY, S <sent> <skipped> <answered> <unanswered>
+# <dropped> <gap max us> <gap mean us> <held> <faults> <fault or -> <status> every 0.5 s,
+# OFFLINE end|quiet|ecu. Held: frames a fault kept back (rows, answers, one-off frames).
 CODE = r"""
 from rp2 import CAN, CANFrame
 import gc, sys, utime, ubinascii, uselect
 """ + SHARED + r"""
-c = CAN(profile=CAN.{profile}, mode=CAN.NORMAL)
+PROF = CAN.{profile}
+c = CAN(profile=PROF, mode=CAN.NORMAL)
 REQ = 0x0CBE1101
 RESP = 0x0CBE0111
 BID = {bid}
 BEXT = {bext}
 rows = {{}}
+raw = {{}}
 mem = {{}}
 st = [bytearray(), 0, 0, False]
 delay = {delay}
 share = {share}
 acc = 0
 pend = []
-sent = skipped = answered = unanswered = dropped = 0
+sent = skipped = answered = unanswered = dropped = held = faults = 0
+fk = ''
+fv = fend = 0
+uf = None
 gl = None
 gmax = gsum = gn = 0
 hz = c.get_time_hz()
@@ -148,18 +158,38 @@ def free():
     n = slot if slot < 4 else 8
     return (n - slot + 1) * 10 - utime.ticks_diff(utime.ticks_ms(), ts)
 
+def fault_end():
+    # the controller back as it was, after a fault that changed its mode or bitrate
+    global c, fk
+    if fk == 'silent' or fk == 'noack' or fk == 'bitrate':
+        c = CAN(profile=PROF, mode=CAN.NORMAL)
+    fk = ''
+
+def status():
+    w('S %d %d %d %d %d %d %d %d %d %s %s\n' % (sent, skipped, answered, unanswered, dropped, gmax, gsum // gn if gn else 0,
+                                             held, faults, fk or '-', c))
+
 w('READY\n')
 try:
     while True:
         now = utime.ticks_ms()
+        if fk and utime.ticks_diff(now, fend) >= 0:
+            fault_end()
         late = utime.ticks_diff(now, ts)
         if late >= 10:
             ts = utime.ticks_add(ts, 10)
             if late >= 40:
                 ts = now
             if slot < 4:
-                f = rows.get(slot + 1)
-                if f:
+                r = 4 - slot if fk == 'order' else slot + 1
+                f = rows.get(r)
+                if f and (fk == 'silent' or fk == 'noack'):
+                    held += 1
+                elif f:
+                    if fk == 'short' or fk == 'zeros' or fk == 'ones':
+                        d = raw[r]
+                        d = d[:fv] if fk == 'short' else d[:1] + (b'\x00' if fk == 'zeros' else b'\xff') * (len(d) - 1)
+                        f = CANFrame.from_bytes(record(BID, BEXT, d))
                     if c.get_send_space(fifo=True) > 0:
                         c.send_frames(f, fifo=True)
                         sent += 1
@@ -167,6 +197,12 @@ try:
                         skipped += 1
                 if slot == 3:
                     gc.collect()          # in the 50 ms gap, so it never pauses a cycle
+            elif fk == 'unknown':         # the gap's four slots
+                if c.get_send_space(fifo=True) > 0:
+                    c.send_frames(uf, fifo=True)
+                    sent += 1
+                else:
+                    skipped += 1
             slot = (slot + 1) & 7
         for k in range(4):
             b = c.recv(as_bytes=True)
@@ -187,16 +223,19 @@ try:
                                 gn += 1
                             gl = t if kd in (1, 2) else None
                             msg = isotp_feed(st, d)
-                            fr = reply_frames(mem, msg) if msg is not None else []
-                            if fr:
+                            fr = reply_frames(mem, msg, fv if fk == 'cut' else 0) if msg is not None else []
+                            if fr and (fk == 'silent' or fk == 'noack' or fk == 'missing'):
+                                held += 1
+                            elif fr:
                                 acc += share
                                 if acc >= 100:
                                     acc -= 100
                                     unanswered += 1
                                 else:
                                     blk = b''.join([record(RESP, True, x) for x in fr])
-                                    if delay:
-                                        pend.append((utime.ticks_add(utime.ticks_ms(), delay), blk, len(fr)))
+                                    dl = fv if fk == 'late' else delay
+                                    if dl:
+                                        pend.append((utime.ticks_add(utime.ticks_ms(), dl), blk, len(fr)))
                                     elif c.get_send_space(fifo=True) >= len(fr):
                                         c.send_frames(CANFrame.from_bytes(blk), fifo=True)
                                         answered += 1
@@ -213,7 +252,9 @@ try:
             break
         while pend and utime.ticks_diff(utime.ticks_ms(), pend[0][0]) >= 0:
             due, blk, nf = pend.pop(0)
-            if c.get_send_space(fifo=True) >= nf:
+            if fk == 'silent' or fk == 'noack':
+                held += 1
+            elif c.get_send_space(fifo=True) >= nf:
                 c.send_frames(CANFrame.from_bytes(blk), fifo=True)
                 answered += 1
             else:
@@ -221,7 +262,7 @@ try:
         now = utime.ticks_ms()
         if utime.ticks_diff(now, t1) >= 500 and free() >= {usb_ms}:     # first, so lines can't starve it
             t1 = now
-            w('S %d %d %d %d %d %d %d %s\n' % (sent, skipped, answered, unanswered, dropped, gmax, gsum // gn if gn else 0, c))
+            status()
         k = 0
         if free() < {usb_ms}:
             utime.sleep_ms(1)
@@ -232,7 +273,8 @@ try:
             p = line[:1]
             if p == 'R':
                 q = line.split()
-                rows[int(q[1])] = CANFrame.from_bytes(record(BID, BEXT, ubinascii.unhexlify(q[2])))
+                raw[int(q[1])] = ubinascii.unhexlify(q[2])
+                rows[int(q[1])] = CANFrame.from_bytes(record(BID, BEXT, raw[int(q[1])]))
             elif p == 'M':
                 m = ubinascii.unhexlify(line[2:].strip())
                 for j in range(0, len(m) - 2, 3):
@@ -240,9 +282,26 @@ try:
             elif p == 'C':
                 q = line.split()
                 delay, share = int(q[1]), int(q[2])
+            elif p == 'F':
+                q = line.split()
+                fault_end()
+                fk = q[1]
+                fend = utime.ticks_add(utime.ticks_ms(), int(q[2]))
+                fv = int(q[3]) if fk == 'short' or fk == 'late' or fk == 'cut' else 0
+                if fk == 'silent':
+                    c = CAN(profile=PROF, mode=CAN.ACK_ONLY)
+                elif fk == 'noack':
+                    c = CAN(profile=PROF, mode=CAN.LISTEN_ONLY)
+                elif fk == 'bitrate':
+                    c = CAN(profile=getattr(CAN, q[3]), mode=CAN.NORMAL)
+                elif fk == 'unknown':
+                    uf = CANFrame.from_bytes(record(int(q[3], 16), q[4] == '1', ubinascii.unhexlify(q[5])))
+                faults += 1
             elif p == 'T':
                 q = line.split()
-                if c.get_send_space(fifo=True) > 0:
+                if fk == 'silent' or fk == 'noack':
+                    held += 1
+                elif c.get_send_space(fifo=True) > 0:
                     c.send_frames(CANFrame.from_bytes(record(int(q[1], 16), q[2] == '1', ubinascii.unhexlify(q[3]))), fifo=True)
                     sent += 1
                 else:
@@ -256,7 +315,7 @@ try:
 except KeyboardInterrupt:
     pass
 finally:
-    w('S %d %d %d %d %d %d %d %s\n' % (sent, skipped, answered, unanswered, dropped, gmax, gsum // gn if gn else 0, c))
+    status()
     c = CAN(mode=CAN.OFFLINE)
     w('OFFLINE %s\n' % why)
 """
@@ -379,16 +438,19 @@ def lines_for(rows, mem, sent_rows, sent_mem):
     return b"".join(out)
 
 
+NUMBERS = ("sent", "skipped", "answered", "unanswered", "dropped", "gap_max_us", "gap_mean_us", "held", "faults")
+
+
 def parse_status(text, state):
-    """Keep the latest 'S sent skipped answered unanswered dropped gap_max gap_mean status' line;
-    return True once OFFLINE is seen."""
+    """Keep the latest 'S sent skipped answered unanswered dropped gap_max gap_mean held faults
+    fault status' line (fault: the kind under way, or -); return True once OFFLINE is seen."""
     for line in text.splitlines():
-        p = line.split(None, 8)
-        if len(p) >= 8 and p[0] == "S" and all(x.isdigit() for x in p[1:8]):
-            for k, v in zip(("sent", "skipped", "answered", "unanswered", "dropped", "gap_max_us", "gap_mean_us"),
-                            p[1:8]):
+        p = line.split(None, 11)
+        if len(p) >= 11 and p[0] == "S" and all(x.isdigit() for x in p[1:10]):
+            for k, v in zip(NUMBERS, p[1:10]):
                 state[k] = int(v)
-            state["status"] = p[8] if len(p) > 8 else ""
+            state["fault"] = None if p[10] == "-" else p[10]
+            state["status"] = p[11] if len(p) > 11 else ""
             state["lines"] = state.get("lines", 0) + 1
         elif line.startswith("OFFLINE"):
             state["offline"] = line[7:].strip() or "end"
@@ -414,6 +476,15 @@ class Progress:
     gap_max_us: int        # the longest gap within a request, between its frames
     gap_mean_us: int
     status: str            # the controller's status line (TEC, REC)
+    held: int = 0          # frames a fault kept back: rows, answers, one-off frames
+    fault: str | None = None   # the fault under way (a key of faults.KINDS), as the board last said
+
+
+@dataclass
+class Injected:
+    """A fault sent to the board (canpico/faults.py); the board ends it itself."""
+    fault: object
+    elapsed: float
 
 
 @dataclass
@@ -427,10 +498,11 @@ class Result:
 
 class Simulation:
     """The simulator on the CANPico at port as a session. set() changes the delay and the
-    unanswered share while it runs, from any thread."""
+    unanswered share while it runs, and inject() starts a fault now, from any thread. faults:
+    faults.Fault, each started at its own time (at, seconds from the start)."""
 
     def __init__(self, port, profile=ecu.PROFILE_420R, *, bitrate=500000, delay_ms=0, unanswered=0, stop=None,
-                 on_event=None, broadcast_id=None, no_ack=None):
+                 on_event=None, broadcast_id=None, no_ack=None, faults=()):
         self.port, self.profile, self.bitrate = port, profile, bitrate
         self.no_ack = NO_ROOM_LIMIT if no_ack is None else no_ack
         self.delay_ms, self.unanswered = delay_ms, unanswered
@@ -438,9 +510,15 @@ class Simulation:
         self.stop = Stop() if stop is None else stop
         self.emit = on_event or (lambda event: None)
         self._setting = None
+        self._faults = sorted(faults, key=lambda f: f.at)
+        self._injected = []
 
     def set(self, delay_ms, unanswered):
         self._setting = (int(delay_ms), int(unanswered))
+
+    def inject(self, fault):
+        """Start fault now (its at is ignored), ending any under way."""
+        self._injected.append(fault)
 
     def run(self, update, period=0.05, seconds=None, extra=None):
         """Simulate until seconds have passed, stop is requested, or the board stops. update(t)
@@ -459,6 +537,8 @@ class Simulation:
         t_start = time.monotonic()
         last_write = shown = next_update = t_start
         no_room = {"line": 0, "sent": 0, "skipped": 0, "since": None}
+        fault_until = 0.0          # no stop for nothing acknowledging until a fault is over, and 1 s more
+        scheduled = list(self._faults)
 
         def feed(data):
             state["pending"] += data
@@ -482,6 +562,14 @@ class Simulation:
                         outbox += b"C %d %d\n" % (d, u)
                     for cid, ext, data in (extra(t) if extra else ()):
                         outbox += b"T %x %d %s\n" % (cid, 1 if ext else 0, bytes(data).hex().encode())
+                    due = [f for f in scheduled if f.at <= t]
+                    scheduled = scheduled[len(due):]
+                    while self._injected:
+                        due.append(self._injected.pop(0))
+                    for f in due:
+                        outbox += f.line()
+                        fault_until = now + f.seconds + 1.0
+                        self.emit(Injected(f, t))
                 if not outbox and now - last_write >= KEEPALIVE:
                     outbox = b"K\n"
                 if outbox:
@@ -502,6 +590,8 @@ class Simulation:
                     stuck = sent == no_room["sent"] and skipped > no_room["skipped"]
                     no_room.update(line=state.get("lines", 0), sent=sent, skipped=skipped,
                                    since=(no_room["since"] or now) if stuck else None)
+                if now < fault_until:
+                    no_room["since"] = None
                 if no_room["since"] is not None and now - no_room["since"] >= self.no_ack:
                     why, failed = f"Stopped: nothing on the bus acknowledged a frame for {self.no_ack:g} s", True
                     break
@@ -509,7 +599,8 @@ class Simulation:
                     shown = now
                     self.emit(Progress(t, sent, skipped, state.get("answered", 0), state.get("unanswered", 0),
                                        state.get("dropped", 0), state.get("gap_max_us", 0),
-                                       state.get("gap_mean_us", 0), state.get("status", "")))
+                                       state.get("gap_mean_us", 0), state.get("status", ""), state.get("held", 0),
+                                       state.get("fault")))
             if self.stop.requested:
                 why = self.stop.reason
         except (serial.SerialException, OSError) as e:
@@ -521,7 +612,8 @@ class Simulation:
 
 
 def simulate(port, update, *, profile=ecu.PROFILE_420R, bitrate=500000, delay_ms=0, unanswered=0, seconds=None,
-             stop=None, on_event=None, broadcast_id=None, extra=None):
+             stop=None, on_event=None, broadcast_id=None, extra=None, faults=()):
     """Run the simulated ECU on the CANPico at port (Simulation.run). BENCH ONLY: it transmits."""
     return Simulation(port, profile, bitrate=bitrate, delay_ms=delay_ms, unanswered=unanswered, stop=stop,
-                      on_event=on_event, broadcast_id=broadcast_id).run(update, seconds=seconds, extra=extra)
+                      on_event=on_event, broadcast_id=broadcast_id, faults=faults).run(update, seconds=seconds,
+                                                                                       extra=extra)

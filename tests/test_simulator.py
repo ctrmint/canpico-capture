@@ -259,6 +259,7 @@ class FakeSim:
         self.written, self.out, self.partial = b"", b"", b""
         self.running = self.closed = False
         self.rows, self.mem, self.settings, self.frames, self.lines = {}, {}, [], [], 0
+        self.faults, self.fault = [], None     # F lines; (kind, until) under way
         self.r, self.w = os.pipe()
         os.set_blocking(self.r, False)
         self.t0 = time.monotonic()
@@ -281,7 +282,11 @@ class FakeSim:
     def _status(self):
         n = int((time.monotonic() - self.t0) * 50) if self.rows else 0
         sent, skipped = (0, n) if FakeSim.stuck else (n, 0)
-        return f"S {sent} {skipped} 0 0 0 0 0 CAN(mode=CAN_MODE_NORMAL, TEC=0, REC=0)\n".encode()
+        fault = "-"
+        if self.fault and time.monotonic() < self.fault[1]:
+            fault = self.fault[0]
+        return (f"S {sent} {skipped} 0 0 0 0 0 0 {len(self.faults)} {fault} "
+                "CAN(mode=CAN_MODE_NORMAL, TEC=0, REC=0)\n").encode()
 
     @property
     def in_waiting(self):
@@ -326,6 +331,10 @@ class FakeSim:
                 self.settings.append(tuple(int(x) for x in text.split()[1:]))
             elif text.startswith("T "):
                 self.frames.append(text)
+            elif text.startswith("F "):
+                q = text.split()
+                self.faults.append((round(time.monotonic() - self.t0, 2), text))
+                self.fault = (q[1], time.monotonic() + int(q[2]) / 1000)
             elif text == "END":
                 self.out += self._status() + b"OFFLINE end\n"
                 self.running = False

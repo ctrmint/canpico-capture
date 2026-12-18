@@ -16,7 +16,7 @@ import serial
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
-from canpico import (board, connection, create, ecu, flood, monitor, recorder, recording, safety,  # noqa: E402
+from canpico import (board, connection, create, ecu, faults, flood, monitor, recorder, recording, safety,  # noqa: E402
                      scenario, simulator)
 from canpico.files import CAN_EFF_FLAG, Frame, load_frames, read_pcap  # noqa: E402
 from test_replay import FakeReplayer  # noqa: E402
@@ -837,6 +837,28 @@ def test_stop_takes_the_simulator_offline(conn):
     conn.stop()
     assert conn.wait(5) and conn.state == "offline" and not conn.armed
     assert b"\nEND\n" in FakeSim.last.written and FakeSim.last.closed
+
+
+def test_a_fault_while_simulating(conn):
+    """CAP-18, #32: injected into the simulator running, checked against its bitrate and broadcast."""
+    with pytest.raises(safety.Refused, match="Not simulating"):
+        conn.inject_fault(faults.Fault("silent", 1.0))
+    ready_to_send(conn)
+    conn.simulate(sim_job(broadcast_id=(0x18FF0002, True)))
+    wait_for(lambda: conn.simulating and FakeSim.last is not None and FakeSim.last.rows)
+    with pytest.raises(faults.Invalid, match="own bitrate"):
+        conn.inject_fault(faults.Fault("bitrate", 1.0, 0.0, 500000))
+    with pytest.raises(faults.Invalid, match="broadcast's own ID"):
+        conn.inject_fault(faults.Fault("unknown", 1.0, 0.0, (0x18FF0002, True)))
+    conn.inject_fault(faults.Fault("silent", 1.0, 0.0))
+    wait_for(lambda: [ln for _, ln in FakeSim.last.faults] == ["F silent 1000"])
+    wait_for(lambda: any(isinstance(e, simulator.Injected) for e in conn.lis.events))
+    wait_for(lambda: any(isinstance(e, simulator.Progress) and e.fault == "silent" for e in conn.lis.events), 3)
+    conn.end_replay()
+    wait_for(lambda: conn.state == "listen" and not conn.simulating)
+    with pytest.raises(safety.Refused, match="Not simulating"):
+        conn.inject_fault(faults.Fault("silent", 1.0))
+    assert conn.armed
 
 
 # Floods (CAP-17, #30).
