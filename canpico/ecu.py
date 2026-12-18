@@ -262,3 +262,45 @@ class Masker:
             return mask
         self.left = 0
         return False
+
+
+class RequestRule:
+    """No ECU writes (ADR 0003): on REQUEST_ID, only Easimap's read-request form may be sent, as a
+    single frame (01 00 00 00 00 <page> <address>) or a first frame starting it, followed by the
+    continuations that belong to it, in sequence. allows(cid, ext, data) says whether one frame
+    may go, in order; there is no override."""
+
+    def __init__(self):
+        self.left, self.seq = 0, 0
+
+    def allows(self, cid, ext, data):
+        if not (ext and cid == REQUEST_ID):
+            return True
+        data = bytes(data)
+        kind = data[0] >> 4 if data else None
+        if kind == 2 and self.left > 0 and data[0] & 0x0F == self.seq & 0x0F:
+            self.left -= 7
+            self.seq += 1
+            return True
+        self.left = 0
+        if kind == 0:
+            n = data[0] & 0x0F
+            return n == 7 and len(data) >= 8 and data[1:6] == READ_REQUEST
+        if kind == 1 and len(data) == 8:
+            total = (data[0] & 0x0F) << 8 | data[1]
+            if total >= 7 and data[2:7] == READ_REQUEST:
+                self.left, self.seq = total - 6, 1
+                return True
+        return False
+
+
+def only_read_requests(frames):
+    """(the frames that may be sent, how many were left out): every frame on REQUEST_ID that isn't
+    part of a read request is left out (RequestRule)."""
+    rule, kept, out = RequestRule(), [], 0
+    for f in frames:
+        if rule.allows(f.id, f.ext, f.data):
+            kept.append(f)
+        else:
+            out += 1
+    return kept, out

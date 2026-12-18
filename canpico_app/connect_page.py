@@ -180,9 +180,10 @@ class ConnectPage(Columns):
             self.bitrate.set_sensitive(not on)
             self.list.set_sensitive(not on)
             recording = on and conn.session is not None and conn.session.recording is not None
-            self.mode.set_sensitive(on and not stopping and not recording and not conn.beaconing)
+            replaying = on and conn.replaying
+            self.mode.set_sensitive(on and not stopping and not recording and not conn.beaconing and not replaying)
             self.mode.set_selected(MODES.index(conn.mode) if on else 0)
-            self.beacon.set_sensitive(on and conn.armed and not recording and not stopping)
+            self.beacon.set_sensitive(on and conn.armed and not recording and not stopping and not replaying)
             self.beacon.set_active(on and conn.beaconing)
         finally:
             self._updating = False

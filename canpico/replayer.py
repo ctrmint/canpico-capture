@@ -13,13 +13,19 @@ from dataclasses import dataclass
 
 import serial
 
+from . import ecu
 from .board import KEEPALIVE, PROFILES, QUIET_MS, Board, try_write
+from .safety import ECU_SEEN
 from .stopping import Stop
 
 # Runs on the CANPico (#10, #11). Lines in:  B <hex of 19-byte CANFrame.from_bytes records>,
 # K (keep-alive), END.  Lines out:  READY, S queued sent skipped bad status (every 0.5 s),
-# OFFLINE end|quiet.  'sent' counts transmit events: frames that went out and were acknowledged.
+# OFFLINE end|quiet|ecu.  'sent' counts transmit events: frames that went out and were acknowledged.
 # The FIFO queue keeps the recorded order. With no line for QUIET_MS, it goes offline by itself.
+# With guard (the app's car guard, #24), it also reads what it receives and goes offline at once
+# on any of the ECU's own frames: the broadcast 0x0CBB0001 or the replies 0x0CBE0111 (29-bit),
+# or 0x32E (either format). Its own frames never come back to it. recv gives at most 13 records
+# (247 bytes) a call: up to four calls a pass while they come back full.
 CODE = r"""
 from rp2 import CAN, CANFrame
 import sys, utime, ubinascii, uselect
@@ -30,10 +36,29 @@ pl = uselect.poll()
 pl.register(sys.stdin, uselect.POLLIN)
 queued = sent = skipped = bad = 0
 why = 'end'
+guard = {guard}
 last = st = utime.ticks_ms()
 w('READY\n')
 try:
     while True:
+        if guard:
+            for k in range(4):
+                b = c.recv(as_bytes=True)
+                i = 0
+                while i + 19 <= len(b):
+                    if b[i] & 0x7F == 1:
+                        wd = b[i + 7] << 24 | b[i + 8] << 16 | b[i + 9] << 8 | b[i + 10]
+                        if wd >> 29 & 1:
+                            n = wd & 0x1FFFFFFF
+                            if n == 0x0CBB0001 or n == 0x0CBE0111 or n == 0x32E:
+                                why = 'ecu'
+                        elif wd >> 18 & 0x7FF == 0x32E:
+                            why = 'ecu'
+                    i += 19
+                if len(b) < 247:
+                    break
+            if why == 'ecu':
+                break
         if pl.poll(20):
             line = rd()
             last = utime.ticks_ms()
@@ -129,17 +154,31 @@ def parse_status(text, state):
     return "offline" in state
 
 
-def check_ack(state, now):
-    """Raise Stopped when frames have waited NO_ACK seconds with none sent."""
+def check_ack(state, now, no_ack=None):
+    """Raise Stopped when frames have waited no_ack seconds (NO_ACK by default) with none sent."""
+    no_ack = NO_ACK if no_ack is None else no_ack
     sent, waiting = state.get("sent", 0), state.get("queued", 0) - state.get("sent", 0)
     if waiting <= 0 or sent != state.get("ack_sent"):
         state["ack_sent"], state["ack_since"] = sent, now
-    elif now - state["ack_since"] >= NO_ACK:
-        raise Stopped(f"Stopped: nothing on the bus acknowledged a frame for {NO_ACK:g} s", failed=True)
+    elif now - state["ack_since"] >= no_ack:
+        raise Stopped(f"Stopped: nothing on the bus acknowledged a frame for {no_ack:g} s", failed=True)
+
+
+def check_offline(state):
+    """Raise Stopped if the replayer on the CANPico has gone offline by itself (#20, #24)."""
+    why = state.get("offline")
+    if why is None:
+        return
+    if why == "ecu":
+        raise Stopped(ECU_SEEN[:-1], failed=True)
+    if why == "quiet":
+        raise Stopped(f"Stopped: the CANPico went offline by itself: it heard nothing from the laptop for "
+                      f"{QUIET_MS // 1000} s", failed=True)
+    raise Stopped(f"Stopped: the replayer on the CANPico stopped ({why})", failed=True)
 
 
 def play(s, frames, speed, loop, clock=time.monotonic, sleep=time.sleep, state=None, send=None, stop=None,
-         on_event=None):
+         on_event=None, no_ack=None):
     """Hand each frame over when its time comes, never waiting: while earlier lines are still on
     their way to the CANPico, frames that fall due wait and share the next line, and any more
     than LATE behind their time are dropped as late. Fills and returns state (handed,
@@ -186,10 +225,12 @@ def play(s, frames, speed, loop, clock=time.monotonic, sleep=time.sleep, state=N
             if b"\n" in state["pending"]:
                 done, _, state["pending"] = state["pending"].rpartition(b"\n")
                 parse_status(done.decode("utf-8", "replace"), state)
-            check_ack(state, now)
+                check_offline(state)
+            check_ack(state, now, no_ack)
             if on_event and now - shown >= 1:
                 shown = now
-                on_event(Progress(state["handed"], state.get("sent", 0), state.get("skipped", 0), state["late"]))
+                on_event(Progress(state["handed"], state.get("sent", 0), state.get("skipped", 0), state["late"],
+                                  state["rounds"], state.get("status", "")))
             sleep(0.002)                         # frames due meanwhile share the next line
         state["rounds"] += 1
         if not loop:
@@ -203,6 +244,8 @@ class Progress:
     sent: int              # frames it sent, acknowledged on the bus
     skipped: int           # frames its transmit queue had no room for
     late: int              # frames dropped on the laptop as late
+    rounds: int = 0        # whole rounds played so far
+    status: str = ""       # the controller's last status line (TEC, REC)
 
 
 @dataclass
@@ -214,20 +257,29 @@ class Result:
     offline: bool          # the CANPico said it's offline
 
 
-def code(profile):
-    """The replayer for the board: profile one of PROFILES' values."""
-    return CODE.format(profile=profile, quiet_ms=QUIET_MS)
+def code(profile, guard=False):
+    """The replayer for the board: profile one of PROFILES' values; guard, the car guard on the
+    board."""
+    return CODE.format(profile=profile, quiet_ms=QUIET_MS, guard="True" if guard else "False")
 
 
-def replay(port, frames, *, speed=1.0, loop=False, bitrate=500000, stop=None, on_event=None):
+def replay(port, frames, *, speed=1.0, loop=False, bitrate=500000, stop=None, on_event=None, guard=False,
+           no_ack=None):
     """Replay frames (from select()) through the CANPico at port, at their timing scaled by speed,
-    once or with loop until stop is requested. BENCH ONLY: it transmits. Raises BoardError if the
-    CANPico can't be opened or started."""
+    once or with loop until stop is requested. BENCH ONLY: it transmits. Frames on the ECU's
+    request ID that aren't read requests are left out (ecu.only_read_requests; the result's
+    state["refused"] counts them). guard=True stops it, on the board, as soon as any of the ECU's
+    own traffic appears; no_ack is the seconds with nothing acknowledged before it stops (NO_ACK
+    by default). Raises BoardError if the CANPico can't be opened or started."""
     if stop is None:
         stop = Stop()
+    frames, refused = ecu.only_read_requests(frames)
+    if not frames:
+        return Result({"handed": 0, "late": 0, "rounds": 0, "refused": refused}, 0.0,
+                      "Nothing to send: only read requests may go on the ECU's request ID", False, True)
     board = Board(port)
-    _, rest = board.start(code(PROFILES[bitrate]), "replayer")
-    state = {"pending": rest}
+    _, rest = board.start(code(PROFILES[bitrate], guard), "replayer")
+    state = {"pending": rest, "refused": refused}
     why, failed = None, False
     t_start = time.time()
 
@@ -238,7 +290,7 @@ def replay(port, frames, *, speed=1.0, loop=False, bitrate=500000, stop=None, on
             parse_status(done.decode("utf-8", "replace"), state)
 
     try:
-        play(board.s, frames, speed, loop, state=state, stop=stop, on_event=on_event)
+        play(board.s, frames, speed, loop, state=state, stop=stop, on_event=on_event, no_ack=no_ack)
     except Stopped as e:
         why, failed = str(e), e.failed
     except (serial.SerialException, OSError) as e:

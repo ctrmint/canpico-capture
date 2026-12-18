@@ -1,6 +1,6 @@
-"""One CANPico as the app uses it (CAP-11, CAP-12): listening sessions run one after another in a
-worker thread, never the UI's; arming and the car guard before anything transmits; Stop; and
-always offline at the end.
+"""One CANPico as the app uses it (CAP-11, CAP-12, CAP-16): listening and replay sessions run one
+after another in a worker thread, never the UI's; arming and the car guard before anything
+transmits; Stop; and always offline at the end.
 
 It needs no GTK. post(fn, *args) runs fn where the UI wants it (the app passes GLib.idle_add);
 the listener's methods are called through it:
@@ -8,23 +8,48 @@ the listener's methods are called through it:
 - state(state, reason): offline, starting, listen, ack, transmitting or stopping, and why it
   changed (None, or a sentence for people);
 - event(event): the session's events (canpico.recorder's Started, Progress, RecordingStarted,
-  RecordingStopped, RecordingFailed);
+  RecordingStopped, RecordingFailed; for a replay, ReplayStarted, canpico.replayer's Progress,
+  and ReplayEnded);
 - armed(armed): bench mode armed or disarmed.
 """
 from __future__ import annotations
 
 import itertools
 import threading
+from dataclasses import dataclass
 
-from . import recorder
+from . import ecu, recorder, replayer
 from .board import BoardError
 from .monitor import Monitor
-from .safety import ECU_SEEN, Arming, CarGuard, Refused
+from .safety import ECU_SEEN, LISTEN, Arming, CarGuard, Refused
 from .stopping import Stop
 
 STATE_NAMES = {"offline": "Offline", "starting": "Starting", "listen": "Listen only", "ack": "Acknowledging",
                "transmitting": "Transmitting", "stopping": "Stopping"}
 _ids = itertools.count(1)
+
+
+@dataclass
+class ReplayJob:
+    frames: list           # canpico.files.Frame, in time order
+    speed: float = 1.0
+    loop: bool = False
+    what: str = "Replay"   # which page asked: Replay or Create
+
+
+@dataclass
+class ReplayStarted:
+    job: ReplayJob
+    refused: int           # frames on the ECU's request ID left out: not read requests
+
+
+@dataclass
+class ReplayEnded:
+    job: ReplayJob
+    result: replayer.Result
+
+
+NO_ACK = LISTEN            # seconds with nothing acknowledged before a replay stops (CAP-16)
 
 
 class Listener:
@@ -59,6 +84,8 @@ class Connection:
         self.thread = None
         self._next = None                 # the next session's (mode, beacon), or None to go offline
         self._session_stop = None
+        self._job = None                  # the replay running, if one is
+        self._stopping = False            # Stop was pressed: nothing more is planned
         self.last_result = None
 
     # Called from the UI thread.
@@ -79,6 +106,7 @@ class Connection:
         self.mode, self.beaconing = "listen", False
         with self.lock:
             self._next = ("listen", False)
+            self._stopping = False
         self._set_state("starting", None)
         self.thread = threading.Thread(target=self._worker, name=f"canpico {self.port}", daemon=True)
         self.thread.start()
@@ -91,6 +119,8 @@ class Connection:
             raise Refused("Not connected")
         if self.session is not None and self.session.recording is not None:
             raise Refused("Recording")
+        if self.replaying:
+            raise Refused("Replaying")
         if mode == self.mode and not self.beaconing:
             return
         self.mode = mode
@@ -104,8 +134,11 @@ class Connection:
         self.post(self.listener.armed, True)
 
     def disarm(self):
+        """Disarm: the beacon or a replay stops, and listening goes on."""
         if self.beaconing:
             self.beacon(False)
+        if self.replaying:
+            self.end_replay()
         self._disarm()
 
     def _disarm(self):
@@ -135,11 +168,43 @@ class Connection:
         self.beaconing = True
         self._switch((self.mode, True))
 
+    def replay(self, job):
+        """Transmit job's frames (a ReplayJob) at their timing, then go back to listening. Raises
+        Refused unless armed, not recording, and 2 s of listening have passed with none of the
+        ECU's traffic. On the board, the replayer stops at once if any of the ECU's traffic
+        appears (back to listen-only, disarmed); after 2 s with nothing acknowledged it stops and
+        the board goes offline. Frames on the ECU's request ID that aren't read requests are left
+        out (ADR 0003)."""
+        if not self.connected:
+            raise Refused("Not connected")
+        self.arming.check(self.id)
+        if self.session is not None and self.session.recording is not None:
+            raise Refused("Recording")
+        if self.replaying:
+            raise Refused("Replaying")
+        frames, _ = ecu.only_read_requests(job.frames)
+        if not frames:
+            raise Refused("Nothing to send")
+        self.guard.check_start()
+        if self.beaconing:
+            self.beaconing = False
+        self._switch(("replay", job))
+
+    @property
+    def replaying(self):
+        return self._job is not None
+
+    def end_replay(self):
+        """Stop a replay and go back to listening (Stop goes offline)."""
+        if self.replaying and self.connected:
+            self._switch((self.mode, False))
+
     def stop(self, reason="Stopped"):
         """Offline: drop what's pending and stop the session. Returns at once; the state goes to
         offline once the board has said OFFLINE (or been interrupted)."""
         with self.lock:
             self._next = None
+            self._stopping = True
             st = self._session_stop
         self._disarm()
         self.beaconing = False
@@ -178,6 +243,8 @@ class Connection:
 
     def _switch(self, nxt):
         with self.lock:
+            if self._stopping:            # after Stop, only offline
+                return
             self._next = nxt
             st = self._session_stop
         if st is not None:
@@ -198,6 +265,11 @@ class Connection:
                         break
                     self._session_stop = Stop()
                 mode, beacon = nxt
+                if mode == "replay":
+                    reason, carry_on = self._replay(beacon)
+                    if carry_on:
+                        continue
+                    break
                 halt = self.guard.halt() if beacon else None
                 session = self._listening(self.port, bitrate=self.bitrate, mode=mode, beacon=beacon,
                                           stop=self._session_stop, on_event=self._event,
@@ -240,6 +312,56 @@ class Connection:
             self._disarm()
             self.state, self.reason = "offline", reason
             self.post(self.listener.state, "offline", reason)
+
+    def _replay(self, job):
+        """Run one replay. Returns (reason, carry on): after it, listening again unless it failed or
+        Stop was pressed."""
+        self._job = job
+        self.monitor.not_listening()
+        _, refused = ecu.only_read_requests(job.frames)
+        self.state = "transmitting"
+        self.post(self.listener.state, "transmitting", None)
+        self.post(self.listener.event, ReplayStarted(job, refused))
+        def progress(e):
+            if e.status:
+                self.monitor.status_line(e.status)     # the header's TEC and REC while transmitting
+            self.post(self.listener.event, e)
+        try:
+            result = replayer.replay(self.port, job.frames, speed=job.speed, loop=job.loop, bitrate=self.bitrate,
+                                     stop=self._session_stop, on_event=progress, guard=True, no_ack=NO_ACK)
+        except BoardError as e:
+            return str(e), False
+        finally:
+            self._job = None
+        self.last_result = result
+        if result.state.get("status"):
+            self.monitor.status_line(result.state["status"])
+        self.post(self.listener.event, ReplayEnded(job, result))
+        switching = self._session_stop.reason == "Switching"
+        with self.lock:
+            planned = self._next is not None
+            stopped = self._session_stop.requested and not switching
+        why = result.why + "." if result.why and not result.why.endswith(".") else result.why
+        if result.offline and result.state.get("offline") == "ecu":
+            # The car guard on the board stopped it: back to listen-only, disarmed.
+            self._disarm()
+            self.mode = "listen"
+            with self.lock:
+                self._next = ("listen", False)
+            self._set_state("starting", ECU_SEEN)
+            return ECU_SEEN, True
+        if result.failed:
+            reason = why or "Stopped."
+            if not result.offline:
+                reason += " The CANPico didn't say it was offline."
+            return reason, False
+        if stopped and not planned:
+            return why, False
+        if not planned:                   # done: listening again, as before
+            with self.lock:
+                self._next = (self.mode, False)
+        self._set_state("starting", None)
+        return None, True
 
     def _event(self, event):
         if isinstance(event, recorder.Started):

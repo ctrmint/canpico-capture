@@ -126,6 +126,12 @@ class Monitor:
         with self.lock:
             self.listening_since = self.clock() if since is None else since
 
+    def not_listening(self):
+        """Nothing is being heard (a replay runs): the car guard's 2 s start again with the next
+        listening session."""
+        with self.lock:
+            self.listening_since = None
+
     # Fed by the recorder, in the session's thread.
 
     def frame(self, t, cid, ext, rtr, dlc, data):

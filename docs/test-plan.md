@@ -94,6 +94,9 @@ the code under test.
 | `--help` | `--seconds` is a stretch of the recording, not a run time | CAP-08 |
 | A port that can't be opened | Reported without a traceback (#20) | CAP-09 |
 | A signal while the replayer starts | It still ends with `END` and the CANPico offline (#20) | CAP-09 |
+| Only read requests on `0x0CBE1101` (#24) | Writes and stray frames there left out and counted, read requests and their continuations sent; a recording of nothing but writes sends nothing and never opens the port; `./replay` says what it left out | CAP-12, CAP-09 |
+| The board going offline mid-replay (#20, #24) | `OFFLINE quiet` or `OFFLINE ecu` ends the replay at once, as a fault, with the reason | CAP-09, CAP-12 |
+| The car guard and a shorter limit (#24) | The guard is in the program only when asked; a 0.5 s acknowledge limit stops it in time | CAP-12, CAP-16 |
 
 ### The replayer's own code (`tests/test_replay_board.py`)
 
@@ -113,6 +116,7 @@ transmit queue only accepts `fifo=True`, and refuses more frames than it has roo
 | Damaged lines | Counted and skipped; it carries on | CAP-09 |
 | Ctrl-C or an error | The controller is still left offline | CAP-09 |
 | Status | Every 0.5 s | CAP-09 |
+| The car guard on the board (#24) | With `guard`, the ECU's frames (`0x0CBB0001` and `0x0CBE0111` as 29-bit, `0x32E` in either format) put it offline at once, `OFFLINE ecu`, before its next line; other IDs, the requests and error records don't; without `guard`, nothing received is read; with 30 other frames ahead of the broadcast, at 13 records a call, it's still found within one pass | CAP-12 |
 
 Mutation checks when the tests were written (#7): each of these fails a test:
 - dropping the `--bench` check;
@@ -174,8 +178,11 @@ close; a file error without stopping the board.
 | The car guard | 2 s of listening first; refused with the ECU's traffic in the last 2 s; a run stopped as soon as any appears, or after 200 acknowledge errors | CAP-12 |
 | The connection | Listen-only at every connection; acknowledging restarts the session; the beacon only when armed and guarded; the guard's stop goes back to listen-only, disarmed, even from acknowledging; nothing acknowledging, a lost port, a port it may not open, or a fault in the worker all end offline and disarmed; closing waits for offline; no switching while recording | CAP-05, CAP-12, CAP-21 |
 | The boards | Found by their `/dev/serial/by-id` paths; the firmware's banner; the dialout advice when access is refused; the port opened locked | CAP-21 |
+| Create (#24) | IDs and bytes as people type them; frames at a period, and a sequence in turn; the 420R's rows 10 ms apart in an 80 ms cycle, values held and ramped; frames in time order; a written pcap and log read back exactly | CAP-14 |
+| The read-request rule (#24) | Single frames of the read form; a first frame and its continuations in sequence; nothing else on `0x0CBE1101` (29-bit); Create refuses the rest | CAP-12 |
+| The connection's replays (#24) | Refused unless connected, armed, after 2 s of listening, with none of the ECU's traffic; run with the guard on the board in normal mode, writes left out, then listening again; the guard's stop gives listen-only, disarmed; 2 s with nothing acknowledged, or the board going quiet, gives offline; *Stop replay* listens again; Stop goes offline, and nothing brings listening back after it | CAP-12, CAP-16 |
 
-### The app (`tests/test_app.py`, #22)
+### The app (`tests/test_app.py`, #22, #24)
 
 The real window under a display, against the fake CANPico. Skipped without GTK 4, libadwaita or
 a display; CI's Fedora 44 job runs them under Xvfb with `CANPICO_APP_TESTS=1`, which makes a skip
@@ -191,9 +198,14 @@ a failure.
 | Closing, and a lost port | Closing waits for offline; a lost port shows *Offline* and why, disarmed | CAP-05 |
 | Recording | A pcap, log and marker file; no mode switch while recording; the counts per ID afterwards; a trigger that waits, then records; a folder in the repository refused | CAP-06, CAP-22 |
 | Signals | SIGTERM, SIGINT and SIGHUP close the app with the CANPico offline, exit status 0 | CAP-05 |
+| Replay (#24) | A recording's frames and IDs; Replay greyed out, not hidden, until armed; *Transmitting*, then *Done* and *Listen only*, still armed; the counts, with the write left out; only the chosen IDs sent | CAP-12, CAP-16 |
+| Stop during a replay (#24) | The mode, the beacon and Record greyed out while it runs; Stop gives *Offline*, disarmed, port closed | CAP-05, CAP-12 |
+| The guard during a replay (#24) | `OFFLINE ecu` from the board: *Listen only*, disarmed, the reason shown | CAP-12 |
+| Create (#24) | The 420R's broadcast with a ramp and a sequence written as a pcap and log that read back; a write on `0x0CBE1101` refused; Send greyed out, not hidden, until armed, then the frames sent | CAP-12, CAP-14 |
 
-**The command line unchanged (#22).** The comparison from #20, rerun on this branch: all 41
-cases identical to #20's.
+**The command line unchanged (#22, #24).** The comparison from #20, rerun on #22's branch: all 41
+cases identical to #20's. On #24's: 40 of 41 identical to #22's; `./replay --help` has one more
+sentence, about the read-request rule.
 
 Mutation checks for #22, each of which fails a test: arming not checked; arming kept across
 connections or after the session ends; no 2 s of listening; the ECU's traffic ignored at the
@@ -201,6 +213,15 @@ start or during a run; the guard's stop going back to acknowledging; nothing ack
 ignored; Stop not stopping the session; the beacon without the guard; the window closing
 without waiting; the app ignoring signals; the bench switch arming without asking; a lost port
 not reported; the identify reply shown; recordings allowed in the repository.
+
+Mutation checks for #24, each of which fails a test: the read-request rule letting a write
+through, or any continuation; the replayer, `./replay` or Create sending writes; the guard on
+the board ignoring the broadcast or the 620R's 11-bit ID, or reading once a pass; the app's
+replays unguarded; TEC and REC not shown while replaying; a replay
+without arming, without 2 s of listening, or on an ECU's bus; the guard's stop keeping the
+arming; nothing acknowledging a replay ignored, or given 6 s rather than 2; the board going
+offline mid-replay ignored; listening coming back after Stop; Replay or Send working unarmed;
+the beacon left on while replaying.
 
 ## On hardware
 
@@ -215,6 +236,7 @@ not reported; the identify reply shown; recordings allowed in the repository.
 | **Replay safety and speed (#10, #11)** | `./replay --bench` into a caterham-can-node wired straight to the CANPico, made-up frames on `0x123` and `0x1ABCDE01` (never the broadcast's ID). The node acknowledging (`can ack on`), or not (`can ack off`) | At any rate: no crash, frames sent or counted, and the CANPico offline at the end. Order kept. Offline whatever stops the laptop side | **Done 2026-12-16** (bench). Acknowledging: 400 and 1,000 frames a second for 15 s, all sent (14,985 of 15,000 at 1,000; 15 late); 1,500 to 3,000 a second, about 1,000 a second sent, the rest late, offline each time. 5,000 frames at 1,000 a second read back from the node's own log: all there, in order, no repeats. Started as with `&` (SIGINT ignored): SIGINT and SIGTERM stopped it in 0.06 s, offline. 5 minutes at 50 a second: 0 skipped, 0 late. Not acknowledging: it stopped itself after 6.5 s with the reason, offline. `kill -9`: the node saw the CANPico's resends end about 2.2 s later (three runs). With the laptop silent and the port open, `OFFLINE quiet` came 2.06 s after the last line |
 | **The core (#20)** | The new `./capture` and `./replay` with the CANPico on a caterham-can-node in LISTEN ACK, made-up frames on `0x123` and `0x18FF0001` (never the ECU's IDs) | The same results as before the core | **Done 2026-12-17** (bench). Recording listen-only, 5 s on a quiet bus: 0 frames, offline, exit 0. Replay of 600 frames at 100 a second: all sent; while the node was still finding the bitrate, 311 skipped and 289 sent, as before. 4,000 frames at 800 a second: all sent in 5.1 s, none late or skipped. A looping replay started from a background shell (SIGINT ignored): SIGINT stopped it in 0.4 s, 15,181 of 15,181 sent, offline. A recording stopped by SIGTERM: 0.31 s, offline, exit 0. Not checked: a recording with traffic on the bus |
 | **The app (#22)** | `./canpico-app` with the CANPico on a caterham-can-node in LISTEN ACK: the board's firmware, connect, Watch, a recording with a marker and a log, Acknowledge and back, close. The beacon left off | The header follows the board; files written; offline at the end; the node unchanged | **Done 2026-12-17** (bench, under a headless display). Firmware read as "MicroPython v1.16-canpico"; *Listen only* with TEC 0 and REC 0 from the board's status; a 4 s recording with its log and marker file; *Acknowledging* (the board's status said `ACK_ONLY`), then *Listen only* again; closing: "Closed.", the CANPico offline. The node stayed listening in LISTEN+ACK with 0 bus errors. **Not checked:** traffic on the bus (the bench bus was quiet), the beacon, the car guard with a real ECU, a real display and phone sizes |
+| **Replay and Create in the app (#24)** | `./canpico-app` with the CANPico on a caterham-can-node in LISTEN ACK: arm, then Replay of a made-up recording on `0x123` and `0x18FF0001`, *Stop replay*, Stop; Create's frames on those IDs written and sent. Never the ECU's IDs | Sent counts match handed; *Transmitting*, then *Listen only*; offline after Stop; the node's error counters unchanged | **Done** 2026-12-17: armed through the confirmation; Replay of 2,000 frames (500 a second): 2,000 handed over and sent, none skipped or late, 4.1 s, then *Listen only*, still armed; looping, then *Stop replay*: 1,451 handed over and sent, *Listen only*; Create's 450 frames written, then sent, 450 sent; Stop during a loop: *Offline*, disarmed; the board's normal-mode status (TEC 0, REC 0) in the header; the node's bus errors 0 throughout. Not checked: the guard's stop on the board, which needs the ECU's IDs on the bus |
 | **Always offline afterwards (#16)** | `./capture --bench-beacon` into a caterham-can-node, stopped by SIGINT (started with SIGINT ignored, as by a shell's `&`), SIGTERM, SIGHUP and `kill -9`; `kill -9` also during an error flood (`can ack off`), with the CANPico writing all the time to a port nobody reads. The node's frame count shows when the beacon stops. Also `--seconds`, and pulling the USB cable mid-recording | Offline each time, said so, and a later recording starts cleanly. After `kill -9`, the beacon stops within about 2 s. With USB pulled, the board restarts with CAN off | **Done 2026-12-17 in part** (bench). SIGINT, SIGTERM and SIGHUP: each stopped it in 0.26 s with exit status 0 and "The CANPico is offline.", and the node saw no beacon frame after it. `kill -9` on a quiet bus: the beacon had stopped by the node's first reading, 1.6 s after. During the flood: 191 more resends after the reading at 1.6 s, at about 3,200 a second, so it stopped about 1.7 s after. Every next recording started cleanly, and the CANPico answered at the REPL afterwards. `--seconds`: the 330 s POLL run, offline, exit status 0. **Not done:** pulling the USB cable |
 
 Keep the evidence (`can-summary` output, counts, the controller's status) with the

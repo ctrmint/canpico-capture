@@ -1,5 +1,6 @@
-"""The desktop app's window (#22) against the fake CANPico, under a display: the board's state,
-Stop, the bench switch and its confirmation, the car guard, closing, a lost port, recording.
+"""The desktop app's window (#22, #24) against the fake CANPico, under a display: the board's state,
+Stop, the bench switch and its confirmation, the car guard, closing, a lost port, recording,
+replaying and made-up frames.
 
 These need GTK 4, libadwaita and a display (a real one, Xvfb, or a headless compositor). Without
 them they're skipped, unless CANPICO_APP_TESTS=1, as in CI, which makes that a failure.
@@ -35,10 +36,12 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
 import canpico_app.record_page as record_page  # noqa: E402
-from canpico import board, ecu, safety  # noqa: E402
+from canpico import board, create, ecu, safety  # noqa: E402
+from canpico.files import Frame, load_frames  # noqa: E402
 from canpico_app.app import App  # noqa: E402
 from test_app_core import quiet_records  # noqa: E402
 from test_capture import FakeCANPico, frame_record, frames_in  # noqa: E402
+from test_replay import FakeReplayer  # noqa: E402
 
 
 def spin(cond=lambda: False, timeout=5.0):
@@ -314,3 +317,150 @@ def test_a_signal_closes_it_offline(tmp_path, sig):
     finally:
         p.kill()
     assert "EXIT 0 offline True True" in out
+
+
+# Replay and Create (#24).
+
+def armed_and_listening(w):
+    FakeCANPico.records = quiet_records()
+    connect(w)
+    w.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(w, "arm")
+    assert spin(lambda: w.conn.armed)
+    real_sleep(0.25)
+
+
+def a_recording(tmp_path):
+    frames = [Frame(1000 + i * 0.01, 0x456 if i % 2 else 0x7DF, False, False, bytes([i])) for i in range(40)]
+    frames.append(Frame(1000.205, ecu.REQUEST_ID, True, False, bytes.fromhex("0702000000f8a400")))   # a write
+    path = str(tmp_path / "bench.pcap")
+    create.write(frames, path)
+    return path
+
+
+def test_replay_waits_for_bench_mode_then_transmits_and_listens_again(win, tmp_path):
+    page = win.replay_page
+    page.load(a_recording(tmp_path))
+    assert spin(lambda: page.frames is not None)
+    assert "41 frames" in page.summary.get_subtitle() and len(page.checks) == 3
+    assert not page.button.get_sensitive()                             # offline
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    assert not page.button.get_sensitive() and page.button.get_visible()   # not armed: greyed, not hidden
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: page.button.get_sensitive())
+    real_sleep(0.25)
+    page.speed.set_value(4)
+    page.toggle()
+    assert spin(lambda: win.badge.get_label() == "Transmitting")
+    assert spin(lambda: page.state_row.get_title() == "Done", 10)
+    assert spin(lambda: win.badge.get_label() == "Listen only")
+    assert page.counts.rows["Handed over"].get_label() == "40" and page.counts.rows["Left out"].get_label() == "1"
+    assert len(FakeReplayer.last.frames) == 40 and all(c != ecu.REQUEST_ID for c, _, _ in FakeReplayer.last.frames)
+    assert win.conn.armed and page.button.get_label() == "Replay"
+
+
+def test_replay_sends_only_the_chosen_ids(win, tmp_path):
+    page = win.replay_page
+    page.load(a_recording(tmp_path))
+    assert spin(lambda: page.frames is not None)
+    armed_and_listening(win)
+    page.all_ids.set_active(False)
+    assert page.id_list.get_sensitive()
+    page.checks[(0x456, False)].set_active(True)
+    page.speed.set_value(4)
+    page.toggle()
+    assert spin(lambda: page.state_row.get_title() == "Done", 10)
+    assert {c for c, _, _ in FakeReplayer.last.frames} == {0x456} and len(FakeReplayer.last.frames) == 20
+
+
+def test_stop_ends_a_replay_offline_and_disarmed(win, tmp_path):
+    page = win.replay_page
+    page.load(a_recording(tmp_path))
+    assert spin(lambda: page.frames is not None)
+    armed_and_listening(win)
+    page.loop.set_active(True)
+    page.toggle()
+    assert spin(lambda: page.running and page.button.get_label() == "Stop replay")
+    assert spin(lambda: page.counts.rows["Rounds"].get_label() not in ("–", "0"), 4)   # 0.2 s a round
+    assert page.counts.rows["Left out"].get_label() == "1"
+    assert not win.connect_page.mode.get_sensitive() and not win.connect_page.beacon.get_sensitive()
+    assert not win.record_page.button.get_sensitive()
+    win.activate_action("win.record", None)
+    assert win.last_refusal == "Replaying" and win.record_page.current is None
+    win.activate_action("win.stop", None)
+    assert spin(lambda: win.badge.get_label() == "Offline")
+    assert not page.running and page.button.get_label() == "Replay" and not page.button.get_sensitive()
+    assert not win.conn.armed and FakeReplayer.last.closed
+
+
+def test_the_guard_on_the_board_ends_a_replay_in_the_app(win, tmp_path):
+    page = win.replay_page
+    page.load(a_recording(tmp_path))
+    assert spin(lambda: page.frames is not None)
+    armed_and_listening(win)
+    FakeReplayer.offline_after = (1, "ecu")
+    page.loop.set_active(True)
+    page.toggle()
+    assert spin(lambda: win.status.get_label() == safety.ECU_SEEN and win.badge.get_label() == "Listen only")
+    assert page.state_row.get_title().startswith("Stopped: the ECU") and not win.conn.armed
+    assert not win.bench.get_active()
+
+
+def test_create_writes_a_made_up_recording(win, tmp_path):
+    page = win.create_page
+    page.car.set_selected(1)                                           # 420R
+    a, b = page.value_spins["Engine speed"]
+    a.set_value(1000)
+    b.set_value(5000)
+    page.length.set_value(2)
+    page.fid.set_text("7DF")
+    page.fdata.set_text("02 01 0c, 02 01 05")
+    page.fperiod.set_value(100)
+    page.add_frames()
+    assert len(page.items) == 1 and page.fdata.get_text() == ""
+    assert page.summary.get_subtitle() == "120 frames on 2 IDs"           # 25 cycles × 4 rows + 20
+    files = page.write_to(str(tmp_path / "made"))
+    assert files == [str(tmp_path / "made.pcap"), str(tmp_path / "made.log")]
+    frames = load_frames(files[0])
+    rpm = [x for f in frames if f.id == ecu.BROADCAST_ID
+           for v, x in ecu.PROFILE_420R.decode(f.data) if v.name == "Engine speed"]
+    assert rpm[0] == 1000 and 4800 < rpm[-1] <= 5000 and rpm == sorted(rpm)
+    assert [f.data for f in frames if f.id == 0x7DF][:3] == [b"\x02\x01\x0c", b"\x02\x01\x05", b"\x02\x01\x0c"]
+
+
+def test_create_refuses_writes_to_the_ecu(win):
+    page = win.create_page
+    page.fid.set_text("0CBE1101")
+    page.fdata.set_text("07 02 00 00 00 00 F8 A4")
+    page.add_frames()
+    assert page.items == [] and win.last_refusal == "Only read requests on 0x0CBE1101"
+    page.fdata.set_text("07 01 00 00 00 00 F8 A4")
+    page.add_frames()
+    assert len(page.items) == 1
+
+
+def test_create_sends_once_armed(win):
+    page = win.create_page
+    page.fid.set_text("456")
+    page.fdata.set_text("01 02")
+    page.fperiod.set_value(10)
+    page.add_frames()
+    page.length.set_value(0.3)
+    assert not page.send.get_sensitive()                              # offline
+    FakeCANPico.records = quiet_records()
+    connect(win)
+    real_sleep(0.25)
+    spin(timeout=0.1)
+    assert not page.send.get_sensitive() and page.send.get_visible()   # not armed: greyed, not hidden
+    win.bench.set_active(True)
+    spin(timeout=0.2)
+    answer(win, "arm")
+    assert spin(lambda: page.send.get_sensitive())
+    page.toggle()
+    assert spin(lambda: page.state_row.get_title() == "Done", 10)
+    assert FakeReplayer.last.frames == [(0x456, False, b"\x01\x02")] * 30
+    assert spin(lambda: win.badge.get_label() == "Listen only")

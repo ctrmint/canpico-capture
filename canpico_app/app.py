@@ -24,6 +24,8 @@ ACCELS = {
     "win.page-connect": ["<Alt>1"],
     "win.page-watch": ["<Alt>2"],
     "win.page-record": ["<Alt>3"],
+    "win.page-replay": ["<Alt>4"],
+    "win.page-create": ["<Alt>5"],
     "window.close": ["<Control>w"],
     "app.quit": ["<Control>q"],
 }

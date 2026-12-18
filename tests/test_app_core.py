@@ -1,7 +1,9 @@
-"""The core under the app's first pages (#22): the ECU's IDs and decoding, the bus monitor, the
-app's recording, arming and the car guard, the listening session and the connection.
+"""The core under the app's pages (#22, #24): the ECU's IDs and decoding, the bus monitor, the
+app's recording, arming and the car guard, the listening session, the connection, made-up frames
+(Create) and the connection's replays.
 
-The frames are made up. The fake CANPico is test_capture.py's.
+The frames are made up. The fake CANPico is conftest.py's: test_capture.py's recorder, which
+becomes test_replay.py's replayer when that program is uploaded.
 """
 import struct
 import sys
@@ -14,8 +16,9 @@ import serial
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
-from canpico import board, connection, ecu, monitor, recorder, recording, safety  # noqa: E402
-from canpico.files import CAN_EFF_FLAG, read_pcap  # noqa: E402
+from canpico import board, connection, create, ecu, monitor, recorder, recording, safety  # noqa: E402
+from canpico.files import CAN_EFF_FLAG, Frame, load_frames, read_pcap  # noqa: E402
+from test_replay import FakeReplayer  # noqa: E402
 from test_capture import (ACK_ERROR, CRC_ERROR, FRAMES, FakeCANPico, error_record,  # noqa: E402
                           frame_record, frames_in)
 
@@ -561,3 +564,189 @@ def test_ports_are_opened_locked(fake, monkeypatch):
 def test_made_up_records_are_whole():
     assert len(quiet_records(3)[0]) == 19 and len(error_record(0, CRC_ERROR)) == 19
     assert struct.unpack(">I", quiet_records(1)[0][7:11])[0] == 0x123 << 18
+
+
+# Create (#24).
+
+def test_ids_and_bytes_as_people_type_them():
+    assert create.parse_id("0x123") == (0x123, False) and create.parse_id("7df") == (0x7DF, False)
+    assert create.parse_id("0CBB0001") == (0x0CBB0001, True) and create.parse_id("00000123") == (0x123, True)
+    assert create.parse_data("01 02 0a") == b"\x01\x02\x0a" and create.parse_data("") == b""
+    for bad in ("", "xyz", "20000000"):
+        with pytest.raises(create.Invalid):
+            create.parse_id(bad)
+    for bad in ("0g", "123", "00 11 22 33 44 55 66 77 88"):
+        with pytest.raises(create.Invalid):
+            create.parse_data(bad)
+
+
+def test_periodic_frames_and_a_sequence_in_turn():
+    p = create.Periodic(0x123, False, [b"\x01", b"\x02"], period=0.1, start=0.05)
+    assert [(round(t, 3), d) for t, d in p.times(0.4)] == [(0.05, b"\x01"), (0.15, b"\x02"), (0.25, b"\x01"),
+                                                           (0.35, b"\x02")]
+    once = create.Periodic(0x7DF, False, [b"\x02\x01\x00", b"\x02\x01\x0c"], period=0)
+    assert [(round(t, 3), d) for t, d in once.times(1)] == [(0.0, b"\x02\x01\x00"), (0.01, b"\x02\x01\x0c")]
+
+
+def test_the_broadcast_rows_with_values_held_and_ramped():
+    b = create.Broadcast(ecu.PROFILE_420R, {"Engine speed": (1000, 5000), "Coolant temperature": (85, 85)})
+    rows = b.times(0.8)
+    assert len(rows) == 40 and [d[0] for _, d in rows[:5]] == [1, 2, 3, 4, 1]
+    assert [round(t, 3) for t, _ in rows[:5]] == [0.0, 0.01, 0.02, 0.03, 0.08]       # 10 ms apart, 80 ms cycle
+    first = dict((v.name, x) for v, x in ecu.PROFILE_420R.decode(rows[0][1]))
+    last = dict((v.name, x) for v, x in ecu.PROFILE_420R.decode(rows[-4][1]))
+    assert first["Engine speed"] == 1000 and 4500 < last["Engine speed"] <= 5000
+    assert abs(first["Coolant temperature"] - 85) <= 0.32 and abs(last["Coolant temperature"] - 85) <= 0.32
+    with pytest.raises(create.Invalid, match="no Oil pressure"):
+        create.build([create.Broadcast(ecu.PROFILE_420R, {"Oil pressure": (1, 1)})], 1)
+
+
+def test_build_orders_frames_and_writes_a_recording(tmp_path):
+    items = [create.Broadcast(ecu.PROFILE_620R, {"Engine speed": (3000, 3000)}),
+             create.Periodic(0x123, False, [b"\xaa"], period=0.08)]
+    frames = create.build(items, 0.5, t0=1000.0)
+    assert [f.t for f in frames] == sorted(f.t for f in frames)
+    assert frames[0].id == ecu.BROADCAST_620R_ID and frames[1].id == 0x123 and frames[0].t == frames[1].t == 1000.0
+    log = create.write(frames, str(tmp_path / "made.pcap"), log=True)
+    for path in (tmp_path / "made.pcap", log):
+        back = load_frames(str(path))
+        assert [(f.id, f.ext, f.data) for f in back] == [(f.id, f.ext, f.data) for f in frames]
+        assert all(abs(a.t - b.t) < 1e-5 for a, b in zip(back, frames))
+
+
+def test_create_refuses_anything_but_read_requests_on_the_request_id():
+    R = ecu.REQUEST_ID
+    ok = create.Periodic(R, True, [bytes.fromhex("070100000000f8a4")], period=0.5)
+    assert len(create.build([ok], 1)) == 2
+    for data in ("0702000000f8a400", "0304000d", "2101"):
+        with pytest.raises(create.Invalid, match="Only read requests"):
+            create.build([create.Periodic(R, True, [bytes.fromhex(data)])], 1)
+    assert create.build([create.Periodic(R, False, [b"\x02"])], 0.1)            # the 11-bit ID is another
+
+
+def test_the_read_request_rule_follows_iso_tp():
+    """ADR 0003: single frames of the read form; a first frame of it and its continuations in
+    order; nothing else on 0x0CBE1101, 29-bit."""
+    R = ecu.REQUEST_ID
+    rule = ecu.RequestRule()
+    seq = [("070100000000f8a4", True), ("10120100000000f8", True), ("2136374445606164", True),
+           ("227c7d9e9fa40000", True), ("2300", False), ("2101", False), ("0702000000f8a400", False),
+           ("100c0100000000f8", True), ("2201", False), ("2101", False), ("0601000000f8a4", False),
+           ("", False), ("1006010000000000", False)]
+    assert [rule.allows(R, True, bytes.fromhex(h)) for h, _ in seq] == [ok for _, ok in seq]
+    assert rule.allows(R, False, b"\xff") and rule.allows(0x123, True, b"\xff")
+
+
+# The connection's replays (#24).
+
+def ready_to_send(conn, arm=True):
+    FakeCANPico.records = quiet_records()
+    conn.connect()
+    wait_for(lambda: conn.state == "listen")
+    real_sleep(0.25)
+    if arm:
+        conn.arm()
+
+
+def made_up(n=20, cid=0x456):
+    return [Frame(1000 + i * 0.005, cid, False, False, bytes([i & 0xFF])) for i in range(n)]
+
+
+def test_a_replay_needs_arming_and_listening_first(conn):
+    with pytest.raises(safety.Refused, match="Not connected"):
+        conn.replay(connection.ReplayJob(made_up()))
+    ready_to_send(conn, arm=False)
+    with pytest.raises(safety.Refused, match="armed"):
+        conn.replay(connection.ReplayJob(made_up()))
+    conn.arm()
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+    with pytest.raises(safety.Refused, match="Listening first"):
+        conn.replay(connection.ReplayJob(made_up()))
+    assert FakeReplayer.last is None
+
+
+def test_a_replay_is_refused_on_an_ecus_bus(conn):
+    conn.connect()                                             # the made-up frames have the broadcast
+    wait_for(lambda: conn.state == "listen" and conn.monitor.snapshot()["ecu_frames"] > 0)
+    real_sleep(0.25)
+    conn.arm()
+    with pytest.raises(safety.Refused, match="ECU"):
+        conn.replay(connection.ReplayJob(made_up()))
+    assert FakeReplayer.last is None
+
+
+def test_a_replay_runs_guarded_then_listens_again(conn):
+    ready_to_send(conn)
+    writes = [Frame(1000.001, ecu.REQUEST_ID, True, False, bytes.fromhex("0702000000f8a400"))]
+    conn.replay(connection.ReplayJob(made_up() + writes, speed=2))
+    wait_for(lambda: any(isinstance(e, connection.ReplayEnded) for e in conn.lis.events))
+    wait_for(lambda: conn.state == "listen")
+    started = next(e for e in conn.lis.events if isinstance(e, connection.ReplayStarted))
+    ended = next(e for e in conn.lis.events if isinstance(e, connection.ReplayEnded))
+    assert started.refused == 1 and ended.result.why is None and not ended.result.failed
+    assert "CAN_MODE_NORMAL" in ended.result.state["status"]
+    assert ("transmitting", None) in conn.lis.states
+    assert b"guard = True" in FakeReplayer.last.written and b"mode=CAN.NORMAL" in FakeReplayer.last.written
+    assert [d for _, _, d in FakeReplayer.last.frames] == [bytes([i]) for i in range(20)]   # no write
+    assert conn.armed and conn.mode == "listen" and b"LISTEN_ONLY" in code_of(FakeCANPico.last)
+    with pytest.raises(safety.Refused, match="Listening first"):                 # 2 s again after it
+        conn.replay(connection.ReplayJob(made_up()))
+
+
+def test_the_guard_on_the_board_ends_a_replay_listen_only_and_disarmed(conn):
+    ready_to_send(conn)
+    conn.set_mode("ack")
+    wait_for(lambda: conn.state == "ack")
+    real_sleep(0.25)
+    FakeReplayer.offline_after = (1, "ecu")
+    conn.replay(connection.ReplayJob(made_up(400), loop=True))
+    wait_for(lambda: (safety.ECU_SEEN in [r for _, r in conn.lis.states]) and conn.state == "listen")
+    assert not conn.armed and conn.mode == "listen" and b"LISTEN_ONLY" in code_of(FakeCANPico.last)
+
+
+def test_nothing_acknowledging_a_replay_takes_it_offline(conn, monkeypatch):
+    assert connection.NO_ACK == 2.0                            # CAP-16: detected within 2 s
+    monkeypatch.setattr(connection, "NO_ACK", 0.3)
+    ready_to_send(conn)
+    FakeReplayer.acked = False
+    conn.replay(connection.ReplayJob(made_up(400), loop=True))
+    assert conn.wait(5)
+    assert conn.state == "offline" and "acknowledged a frame for 0.3 s" in conn.reason and not conn.armed
+    assert conn.monitor.snapshot()["status"]["tec"] == 128              # the header showed it rising
+
+
+def test_a_board_going_quiet_mid_replay_takes_it_offline(conn):
+    ready_to_send(conn)
+    FakeReplayer.offline_after = (1, "quiet")
+    conn.replay(connection.ReplayJob(made_up(400), loop=True))
+    assert conn.wait(5)
+    assert conn.state == "offline" and "went offline by itself" in conn.reason
+
+
+def test_ending_a_replay_listens_again_and_stop_goes_offline(conn):
+    ready_to_send(conn)
+    conn.replay(connection.ReplayJob(made_up(400), loop=True))
+    wait_for(lambda: conn.replaying and FakeReplayer.last is not None and FakeReplayer.last.frames)
+    with pytest.raises(safety.Refused, match="Replaying"):
+        conn.set_mode("ack")
+    conn.end_replay()
+    wait_for(lambda: conn.state == "listen" and not conn.replaying)
+    assert conn.connected and conn.armed
+    real_sleep(0.25)
+    conn.replay(connection.ReplayJob(made_up(400), loop=True))
+    wait_for(lambda: conn.replaying)
+    conn.stop()
+    assert conn.wait(5) and conn.state == "offline" and not conn.armed
+    assert b"\nEND\n" in FakeReplayer.last.written and FakeReplayer.last.closed
+
+
+def test_disarming_after_stop_plans_nothing(conn):
+    """The window's bench switch disarms again once Stop has disarmed: that mustn't bring
+    listening back (found by test_app.py's Stop during a replay)."""
+    ready_to_send(conn)
+    conn.replay(connection.ReplayJob(made_up(400), loop=True))
+    wait_for(lambda: conn.replaying)
+    conn.stop()
+    conn.disarm()
+    assert conn.wait(5) and conn.state == "offline"

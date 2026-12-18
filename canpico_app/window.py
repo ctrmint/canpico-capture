@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from canpico import connection, recorder, safety
+from canpico import connection, recorder, replayer, safety
 
 from .connect_page import ConnectPage
+from .create_page import CreatePage
 from .record_page import RecordPage
+from .replay_page import ReplayPage
 from .watch_page import WatchPage
 
 STATE_CLASSES = ("offline", "starting", "listen", "ack", "transmitting", "stopping")
@@ -87,9 +89,13 @@ class Window(Adw.ApplicationWindow):
         self.connect_page = ConnectPage(self)
         self.watch_page = WatchPage(self)
         self.record_page = RecordPage(self)
+        self.replay_page = ReplayPage(self)
+        self.create_page = CreatePage(self)
         self.stack.add_titled_with_icon(self.connect_page, "connect", "Connect", "network-wired-symbolic")
         self.stack.add_titled_with_icon(self.watch_page, "watch", "Watch", "utilities-system-monitor-symbolic")
         self.stack.add_titled_with_icon(self.record_page, "record", "Record", "media-record-symbolic")
+        self.stack.add_titled_with_icon(self.replay_page, "replay", "Replay", "media-playback-start-symbolic")
+        self.stack.add_titled_with_icon(self.create_page, "create", "Create", "document-edit-symbolic")
         view.set_content(self.stack)
 
         bar = Gtk.Box(spacing=12)
@@ -106,7 +112,9 @@ class Window(Adw.ApplicationWindow):
                          ("pause", lambda: self.watch_page.toggle_pause()),
                          ("page-connect", lambda: self.stack.set_visible_child_name("connect")),
                          ("page-watch", lambda: self.stack.set_visible_child_name("watch")),
-                         ("page-record", lambda: self.stack.set_visible_child_name("record"))):
+                         ("page-record", lambda: self.stack.set_visible_child_name("record")),
+                         ("page-replay", lambda: self.stack.set_visible_child_name("replay")),
+                         ("page-create", lambda: self.stack.set_visible_child_name("create"))):
             a = Gio.SimpleAction(name=name)
             a.connect("activate", lambda _a, _p, fn=fn: fn())
             self.add_action(a)
@@ -150,11 +158,15 @@ class Window(Adw.ApplicationWindow):
         if state == "offline":
             self.counters.set_label("TEC –  REC –")
             self.record_page.on_offline()
+            self.replay_page.on_offline()
+            self.create_page.on_offline()
         self._update_controls()
 
     def on_event(self, event):
         self.record_page.on_event(event)
-        if not isinstance(event, recorder.Progress):
+        self.replay_page.on_event(event)
+        self.create_page.on_event(event)
+        if not isinstance(event, (recorder.Progress, replayer.Progress)):
             self._update_controls()
 
     def on_armed(self, armed):
@@ -168,6 +180,8 @@ class Window(Adw.ApplicationWindow):
         self.bench.set_sensitive(on and self.conn.state in ("listen", "ack", "transmitting"))
         self.connect_page.update(self.conn)
         self.record_page.update(self.conn)
+        self.replay_page.update(self.conn)
+        self.create_page.update(self.conn)
 
     def _tick(self):
         snap = None
@@ -195,8 +209,8 @@ class Window(Adw.ApplicationWindow):
         if self.conn.armed:
             return True
         dialog = Adw.AlertDialog(heading="Arm bench mode?",
-                                 body="This connection may then transmit the bench beacon: a frame on "
-                                      "0x0CBB0001 every 10 ms. Never on a car.")
+                                 body="This connection may then transmit: the bench beacon (0x0CBB0001 "
+                                      "every 10 ms), replays and made-up frames. Never on a car.")
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("arm", "Arm")
         dialog.set_response_appearance("arm", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -236,13 +250,14 @@ class Window(Adw.ApplicationWindow):
         for title, accel in (("Stop", "<Control>period"), ("Connect or disconnect", "<Control>Return"),
                              ("Record or stop recording", "<Control>r"), ("Add a marker", "<Control>m"),
                              ("Pause the trace", "<Control>p"), ("Connect page", "<Alt>1"),
-                             ("Watch page", "<Alt>2"), ("Record page", "<Alt>3"), ("Quit", "<Control>q")):
+                             ("Watch page", "<Alt>2"), ("Record page", "<Alt>3"), ("Replay page", "<Alt>4"),
+                             ("Create page", "<Alt>5"), ("Quit", "<Control>q")):
             section.add(Adw.ShortcutsItem(title=title, accelerator=accel))
         dialog.add(section)
         dialog.present(self)
 
     def _about(self):
         Adw.AboutDialog(application_name="CANPico", application_icon="network-wired-symbolic",
-                        version=self.get_application().version, comments="Watch and record a CAN bus",
+                        version=self.get_application().version, comments="Watch, record and replay a CAN bus",
                         website="https://github.com/ctrmint/canpico-capture").present(self)
 

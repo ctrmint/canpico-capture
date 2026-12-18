@@ -10,7 +10,8 @@ a dash or a CAN node, never to a car. It refuses to run without --bench.
 
 Reads pcap and pcapng (LINKTYPE_CAN_SOCKETCAN, as canpico_capture.py, candump and Wireshark
 write them), candump -L text logs, and the CSV from mbetool's can-dump. Classical data
-frames only: remote frames are counted and left out.
+frames only: remote frames are counted and left out. On the ECU's request ID 0x0CBE1101, only
+read requests are sent: any other frame there is counted and left out (no ECU writes).
 
 **Something on the bus must acknowledge the frames:** the dash with acknowledging on, or a
 CAN node in an acknowledging mode. Otherwise the controller resends its first frame
@@ -28,6 +29,7 @@ import sys
 
 from canpico import replayer
 from canpico.board import PROFILES, QUIET_MS, BoardError, find_port
+from canpico.ecu import REQUEST_ID, only_read_requests
 from canpico.files import load_frames
 from canpico.replayer import WARNING, select
 from canpico.stopping import Stop, on_signals
@@ -63,6 +65,7 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         sys.exit(f"Can't read {a.recording}: {e}")
     chosen, remote = select(frames, ids, a.start, a.seconds)
+    chosen, refused = only_read_requests(chosen)
     if not chosen:
         sys.exit("No frames to play with those options.")
     print(WARNING)
@@ -71,6 +74,8 @@ def main(argv=None):
           f"at {a.bitrate // 1000} kbit/s. Ctrl-C to stop.")
     if remote:
         print(f"  {remote} remote frames left out (classical data frames only)")
+    if refused:
+        print(f"  {refused} frames on 0x{REQUEST_ID:08X} left out: only read requests may be sent to the ECU")
     stop_request = Stop()
     with on_signals(stop_request):
         try:

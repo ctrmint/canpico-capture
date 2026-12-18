@@ -8,6 +8,8 @@ import os
 import signal
 import struct
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import canpico_replay as cr  # noqa: E402
 from canpico import board, replayer  # noqa: E402
 from canpico.files import Frame, load_frames  # noqa: E402
+from canpico.stopping import Stop  # noqa: E402
 
 EFF, RTR, ERR = 0x80000000, 0x40000000, 0x20000000
 
@@ -283,13 +286,14 @@ class FakeReplayer:
     records with the layout probed on the board, and answers END with its counts and OFFLINE.
     Class settings: skipped (frames it reports skipped), acked (whether queued frames get sent),
     answer_end (False: only Ctrl-C gets an answer), deaf (nothing gets an answer once started),
-    on_line(port, n) after each B line."""
+    on_line(port, n) after each B line, offline_after ((B lines, why): goes offline by itself)."""
     last = None
     skipped = 0
     acked = True
     answer_end = True
     deaf = False
     on_line = None
+    offline_after = None
 
     def __init__(self, *args, **kwargs):
         self.written = b""
@@ -358,6 +362,10 @@ class FakeReplayer:
             text = line.decode()
             if text.startswith("B "):
                 self.frames += decode_lines(text)
+                self.lines = getattr(self, "lines", 0) + 1
+                if FakeReplayer.offline_after and self.lines == FakeReplayer.offline_after[0]:
+                    self.out += self._status() + b"OFFLINE %s\n" % FakeReplayer.offline_after[1].encode()
+                    FakeReplayer.deaf = True
                 if not FakeReplayer.acked:
                     self.out += self._status()
                 if FakeReplayer.on_line:
@@ -380,9 +388,9 @@ def fake(monkeypatch):
     monkeypatch.setattr(board.time, "sleep", lambda s: None)
     monkeypatch.setattr(board, "END_WAIT", 0.2)
     FakeReplayer.skipped, FakeReplayer.acked, FakeReplayer.answer_end = 0, True, True
-    FakeReplayer.deaf, FakeReplayer.on_line = False, None
+    FakeReplayer.deaf, FakeReplayer.on_line, FakeReplayer.offline_after = False, None, None
     yield FakeReplayer
-    FakeReplayer.on_line = None
+    FakeReplayer.on_line, FakeReplayer.offline_after = None, None
 
 
 def recording(tmp_path):
@@ -530,3 +538,65 @@ def test_a_signal_while_the_replayer_starts_still_stops_it_cleanly(tmp_path, fak
     out = capsys.readouterr().out
     assert "0 frames handed over" in out and "Stopped by SIGTERM." in out and "The CANPico is offline." in out
     assert SignalAtStart.last.written.endswith(b"\nEND\n\x02") and SignalAtStart.last.closed
+
+
+def test_only_read_requests_go_on_the_ecus_request_id(fake):
+    """#24: no ECU writes. A recording with anything else on 0x0CBE1101 has it left out and counted;
+    read requests and their continuations still go."""
+    R = 0x0CBE1101
+    frames = [Frame(1000.0 + i * 0.01, R, True, False, bytes.fromhex(h)) for i, h in enumerate(
+        ["070100000000f8a4", "0702000000 00f8a4".replace(" ", ""), "10120100000000f8", "2136374445606164",
+         "227c7d9e9fa40000", "0304000d", "2101"])]
+    frames.append(Frame(1000.1, 0x123, False, False, b"\x01"))
+    r = replayer.replay("x", frames, speed=50)
+    assert r.state["refused"] == 3 and r.offline and not r.failed
+    assert [d.hex() for _, _, d in fake.last.frames] == [
+        "070100000000f8a4", "10120100000000f8", "2136374445606164", "227c7d9e9fa40000", "01"]
+
+
+def test_nothing_but_writes_sends_nothing(fake):
+    fake.last = None
+    r = replayer.replay("x", [Frame(1000.0, 0x0CBE1101, True, False, bytes.fromhex("0702000000f8a400"))])
+    assert r.state["refused"] == 1 and r.state["handed"] == 0 and fake.last is None     # never opened
+    assert "only read requests" in r.why
+
+
+def test_the_cli_says_what_it_left_out(fake, tmp_path, capsys):
+    p = tmp_path / "w.log"
+    p.write_text(candump_text([(1000.0, 0x0CBE1101, True, False, bytes.fromhex("0702000000f8a400")),
+                               (1000.01, 0x123, False, False, b"\x01")]))
+    cr.main(["--bench", "--port", "x", str(p)])
+    out = capsys.readouterr().out
+    assert "1 frames on 0x0CBE1101 left out: only read requests may be sent to the ECU" in out
+    assert fake.last.frames == [(0x123, False, b"\x01")]
+
+
+@pytest.mark.parametrize("why, says", [("quiet", "went offline by itself"), ("ecu", "the ECU's traffic is on the bus")])
+def test_a_board_that_goes_offline_stops_the_replay(fake, why, says):
+    """#20: the replayer going offline by itself mid-replay ends it at once, as a fault, saying why."""
+    fake.offline_after = (2, why)
+    t0 = time.monotonic()
+    stop = Stop()
+    timer = threading.Timer(3, stop.request, ("not noticed",))
+    timer.start()
+    try:
+        r = replayer.replay("x", frames(), speed=0.5, loop=True, stop=stop)
+    finally:
+        timer.cancel()
+    assert time.monotonic() - t0 < 2 and r.failed and r.offline and says in r.why
+    assert r.state["offline"] == why
+
+
+def test_the_guard_runs_on_the_board_only_when_asked(fake):
+    replayer.replay("x", frames(), speed=50)
+    assert b"guard = False" in fake.last.written
+    replayer.replay("x", frames(), speed=50, guard=True)
+    assert b"guard = True" in fake.last.written
+
+
+def test_a_shorter_acknowledge_limit(fake):
+    """The app stops after 2 s with nothing acknowledged (#24); ./replay keeps NO_ACK."""
+    fake.acked = False
+    t0 = time.monotonic()
+    r = replayer.replay("x", frames(), speed=1, loop=True, no_ack=0.5)
+    assert r.failed and "for 0.5 s" in r.why and time.monotonic() - t0 < 3
