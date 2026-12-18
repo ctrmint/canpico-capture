@@ -2,13 +2,17 @@
 side that turns its lines into a pcap and an optional candump log, counting what was lost (#1, #9,
 #16). Listen-only unless asked; the bench beacon transmits, so it's bench only.
 
-record() runs a whole recording and reports through events: Started once the board is recording
-and the files are open, then Progress once a second. It returns a Result.
+Listening is the session: the recorder on the board, its records counted (and fed to a
+canpico.monitor.Monitor for Watch), and files that can start and stop while it runs (the app's
+Record, canpico.recording). record() is a Listening with one file from start to end (./capture).
+Both report through events: Started once the board is listening, then Progress once a second.
+They return a Result.
 """
 from __future__ import annotations
 
 import errno
 import os
+import queue
 import time
 from dataclasses import dataclass
 
@@ -95,8 +99,21 @@ def code(profile, mode, beacon):
                        calls=CALLS, quiet_ms=QUIET_MS)
 
 
+class FileOut:
+    """A pcap file and an optional candump log: where record() writes."""
+
+    def __init__(self, pcap, log):
+        self.pcap, self.log = pcap, log
+
+    def write(self, t, word, dlc, data, line):
+        self.pcap.write(pcap_record(t, word, dlc, data))
+        if self.log:
+            self.log.write(line)
+
+
 class Recorder:
-    """Turns the CANPico's lines into pcap records and log lines, and keeps the counts.
+    """Turns the CANPico's lines into records for out (its write(t, word, dlc, data, log line); None
+    writes nothing), keeps the counts, and tells listener (a Monitor) what it sees.
 
     The records are 19 bytes, as the CANPico's recv(as_bytes=True) gives them (docs/architecture.md):
     byte 0 the type (1 frame, 2 overflow, 3 error; bit 7 marks a remote frame), bytes 1-4 the
@@ -104,8 +121,8 @@ class Recorder:
     bytes 7-10 the frames lost, 11-14 the error events lost. An error: bytes 7-10 its details.
     """
 
-    def __init__(self, pcap, log, hz, clock=time.time):
-        self.pcap, self.log, self.hz, self.clock = pcap, log, hz, clock
+    def __init__(self, out, hz, clock=time.time, listener=None):
+        self.out, self.hz, self.clock, self.listener = out, hz, clock, listener
         self.t_host0 = None
         self.pico0 = self.last_raw = self.wrap = 0
         self.last_t = None
@@ -142,6 +159,8 @@ class Recorder:
         elif p[0] == b"S" and len(p) > 1 and p[1].isdigit():
             self.board_records = int(p[1])
             self.status = b" ".join(p[2:]).decode("utf-8", "replace")
+            if self.listener:
+                self.listener.status_line(self.status)
         elif p[0] == b"OFFLINE":
             self.offline = p[1].decode("utf-8", "replace") if len(p) > 1 else ""
         elif p[0] != b"READY":
@@ -167,8 +186,10 @@ class Recorder:
         if first > self.next_rec:
             lost = first - self.next_rec
             self.usb_lost += lost
-            self.mark(self.when(int.from_bytes(recs[0][1:5], "big")),
-                      f"{lost} records, frames or error events, lost between the CANPico and the laptop")
+            t = self.when(int.from_bytes(recs[0][1:5], "big"))
+            self.mark(t, f"{lost} records, frames or error events, lost between the CANPico and the laptop")
+            if self.listener:
+                self.listener.lost(t, lost)
         self.next_rec = first + len(recs)
         for r in recs:
             self.record(r)
@@ -190,18 +211,22 @@ class Recorder:
             ext, rtr, dlc = bool(word & 1 << 29), bool(r[0] & 0x80), min(r[5], 8)
             cid = word & 0x1FFFFFFF if ext else word >> 18 & 0x7FF
             data = b"" if rtr else bytes(r[11:11 + dlc])
-            self.write_pcap(t, cid | (CAN_EFF_FLAG if ext else 0) | (CAN_RTR_FLAG if rtr else 0), dlc, data)
-            if self.log:
-                self.log.write(candump_line(t, cid, ext, rtr, dlc, data))
+            if self.out:
+                self.out.write(t, cid | (CAN_EFF_FLAG if ext else 0) | (CAN_RTR_FLAG if rtr else 0), dlc, data,
+                               candump_line(t, cid, ext, rtr, dlc, data))
+            if self.listener:
+                self.listener.frame(t, cid, ext, rtr, dlc, data)
             self.frames += 1
             key = f"0x{cid:X}" + ("" if ext else " (11-bit)")
             self.ids[key] = self.ids.get(key, 0) + 1
         elif kind == ERROR_RECORD:
             self.errors += 1
             details = int.from_bytes(r[7:11], "big")
-            for name, bit in ERROR_BITS:
-                if details >> bit & 1:
-                    self.err_kinds[name] = self.err_kinds.get(name, 0) + 1
+            kinds = [name for name, bit in ERROR_BITS if details >> bit & 1]
+            for name in kinds:
+                self.err_kinds[name] = self.err_kinds.get(name, 0) + 1
+            if self.listener:
+                self.listener.error(t, kinds)
         elif kind == OVERFLOW_RECORD:
             frames, errors = int.from_bytes(r[7:11], "big"), int.from_bytes(r[11:15], "big")
             self.overflows += 1
@@ -209,19 +234,18 @@ class Recorder:
             self.missed_errors += errors
             if frames:                   # error events aren't in the recording: no gap to mark
                 self.mark(t, f"{frames} frames and {errors} error events: the CANPico's receive queue was full")
+            if self.listener:
+                self.listener.overflow(t, frames, errors)
         else:
             self.unknown += 1
-
-    def write_pcap(self, t, word, dlc, data):
-        self.pcap.write(pcap_record(t, word, dlc, data))
 
     def mark(self, t, what):
         """Mark a loss where it happened: a SocketCAN error frame (controller problem, RX
         overflow) in the pcap, which Wireshark shows and readers of frames skip, and a comment in
         the log, which candump-style readers skip."""
-        self.write_pcap(t, CAN_ERR_FLAG | CAN_ERR_CRTL, 8, bytes([0, CAN_ERR_CRTL_RX_OVERFLOW, 0, 0, 0, 0, 0, 0]))
-        if self.log:
-            self.log.write(f"# ({t:.6f}) missed {what}\n")
+        if self.out:
+            self.out.write(t, CAN_ERR_FLAG | CAN_ERR_CRTL, 8, bytes([0, CAN_ERR_CRTL_RX_OVERFLOW, 0, 0, 0, 0, 0, 0]),
+                           f"# ({t:.6f}) missed {what}\n")
 
     def close(self):
         """Records the CANPico says it sent after the last that arrived were lost too."""
@@ -231,7 +255,8 @@ class Recorder:
             self.next_rec = self.board_records
             t = self.last_t if self.last_t is not None else self.clock()
             self.mark(t, f"{lost} records, frames or error events, lost between the CANPico and the laptop")
-
+            if self.listener:
+                self.listener.lost(t, lost)
 
 
 @dataclass
@@ -265,72 +290,160 @@ class Result:
     log: str | None
 
 
+@dataclass
+class RecordingStarted:
+    """The app's recording is open, or waiting for its trigger."""
+    recording: object
+
+
+@dataclass
+class RecordingStopped:
+    recording: object
+
+
+@dataclass
+class RecordingFailed:
+    error: str
+
+
+class Listening:
+    """The recorder on the CANPico at port as a session. mode is listen or ack; beacon=True also
+    transmits the bench beacon (BENCH ONLY). monitor, if given, sees every record; halt(), if
+    given, is checked at every pass and stops the session with its reason (the car guard).
+
+    record_to(), stop_recording() and mark() may be called from any thread while run() runs in
+    another: the session's loop applies them."""
+
+    def __init__(self, port, *, bitrate=500000, mode="listen", beacon=False, stop=None, on_event=None,
+                 monitor=None, halt=None):
+        self.port, self.bitrate, self.mode, self.beacon = port, bitrate, mode, beacon
+        self.stop = Stop() if stop is None else stop
+        self.emit = on_event or (lambda event: None)
+        self.monitor, self.halt = monitor, halt
+        self.ctl_mode = "NORMAL" if beacon else MODES[mode]
+        self.recorder = None
+        self.recording = None
+        self._requests = queue.SimpleQueue()
+
+    def record_to(self, recording):
+        """Start writing to recording (a canpico.recording.Recording), closing any other."""
+        self._requests.put(("record", recording))
+
+    def stop_recording(self):
+        self._requests.put(("stop", None))
+
+    def mark(self, note):
+        """A marker with a note, at this moment, in the recording."""
+        self._requests.put(("mark", note))
+
+    def _apply_requests(self, rec):
+        while True:
+            try:
+                what, arg = self._requests.get_nowait()
+            except queue.Empty:
+                return
+            if what in ("record", "stop") and self.recording is not None:
+                self._close_recording(rec)
+            if what == "record":
+                try:
+                    arg.open()
+                except OSError as e:
+                    self.emit(RecordingFailed(str(e)))
+                    continue
+                self.recording = rec.out = arg
+                self.emit(RecordingStarted(arg))
+            elif what == "mark" and self.recording is not None:
+                self.recording.marker(time.time(), arg)
+
+    def _close_recording(self, rec):
+        recording, self.recording, rec.out = self.recording, None, None
+        recording.close()
+        self.emit(RecordingStopped(recording))
+
+    def run(self, seconds=None, pcap_path=None, log=False):
+        """Listen until seconds have passed, stop is requested, halt() gives a reason, or the board
+        stops; with pcap_path, into that file (and with log=True a candump log beside it) from
+        start to end. Raises BoardError if the CANPico can't be opened or started, and OSError if
+        pcap_path can't be written (the board stopped first)."""
+        stop, emit = self.stop, self.emit
+        board = Board(self.port)
+        words, rest = board.start(code(PROFILES[self.bitrate], self.ctl_mode, self.beacon), "recorder")
+        pcap = logf = None
+        if pcap_path is not None:
+            try:
+                pcap = open(pcap_path, "wb")
+                pcap.write(PCAP_HEADER)
+                logf = open(os.path.splitext(pcap_path)[0] + ".log", "w") if log else None
+            except OSError:
+                if pcap:
+                    pcap.close()
+                board.abort()
+                raise
+        log_path = logf.name if logf else None
+        rec = self.recorder = Recorder(FileOut(pcap, logf) if pcap else None, int(words[0]),
+                                       listener=self.monitor)
+        if self.monitor:
+            self.monitor.listening()
+        pending = [rest]
+
+        def feed(data):
+            pending[0] = rec.feed(pending[0] + data)
+
+        emit(Started(self.bitrate, self.ctl_mode, pcap_path, log_path))
+        reason, failed, went_offline = None, False, None
+        t_start = t_show = last_k = time.time()
+        shown = 0
+        try:
+            while not stop.requested and (seconds is None or time.time() - t_start < seconds):
+                self._apply_requests(rec)
+                feed(board.read())
+                if rec.offline is not None:
+                    went_offline, failed = rec.offline, True
+                    break
+                halted = self.halt() if self.halt else None
+                if halted:
+                    reason, failed = halted, True
+                    break
+                now = time.time()
+                if now - last_k >= KEEPALIVE:
+                    board.write_now(b"K\n")
+                    last_k = now
+                if now - t_show >= 1:
+                    busiest = sorted(rec.ids.items(), key=lambda kv: -kv[1])[:4]
+                    emit(Progress(now - t_start, rec.frames, (rec.frames - shown) / (now - t_show), rec.errors,
+                                  rec.missed, busiest))
+                    t_show, shown = now, rec.frames
+            if stop.requested:
+                reason = stop.reason + "."
+        except OSError as e:                  # serial.SerialException is one too
+            lost = isinstance(e, serial.SerialException) or e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV)
+            reason, failed = (f"Stopped: lost the CANPico ({e})." if lost else f"Stopped: {e}."), True
+        finally:
+            try:
+                offline = board.finish(feed, lambda: rec.offline is not None, linger=0.2)
+            finally:
+                try:
+                    rec.close()
+                finally:
+                    if pcap:
+                        pcap.close()
+                    if logf:
+                        logf.close()
+                    if self.recording is not None:
+                        self._close_recording(rec)
+        if went_offline == "quiet":
+            reason = (f"Stopped: the CANPico went offline by itself: it heard nothing from the laptop for "
+                      f"{QUIET_MS // 1000} s.")
+        elif went_offline is not None:
+            reason = "Stopped: the recorder on the CANPico stopped" + (f" ({rec.other[-1]})." if rec.other else ".")
+        return Result(rec, time.time() - t_start, reason, failed or not offline, offline, pcap_path, log_path)
+
+
 def record(port, pcap_path, *, bitrate=500000, mode="listen", beacon=False, log=False, seconds=None,
            stop=None, on_event=None):
     """Record from the CANPico at port into pcap_path, and with log=True a candump log beside it,
     until seconds have passed, stop is requested, or the board stops. mode is listen or ack;
     beacon=True also transmits the bench beacon (BENCH ONLY). Raises BoardError if the CANPico
     can't be opened or started, and OSError if a file can't be written (the board stopped first)."""
-    if stop is None:
-        stop = Stop()
-    emit = on_event or (lambda event: None)
-    ctl_mode = "NORMAL" if beacon else MODES[mode]
-    board = Board(port)
-    words, rest = board.start(code(PROFILES[bitrate], ctl_mode, beacon), "recorder")
-    pcap = logf = None
-    try:
-        pcap = open(pcap_path, "wb")
-        pcap.write(PCAP_HEADER)
-        logf = open(os.path.splitext(pcap_path)[0] + ".log", "w") if log else None
-    except OSError:
-        if pcap:
-            pcap.close()
-        board.abort()
-        raise
-    log_path = logf.name if logf else None
-    rec = Recorder(pcap, logf, int(words[0]))
-    pending = [rest]
-
-    def feed(data):
-        pending[0] = rec.feed(pending[0] + data)
-
-    emit(Started(bitrate, ctl_mode, pcap_path, log_path))
-    reason, failed, went_offline = None, False, None
-    t_start = t_show = last_k = time.time()
-    shown = 0
-    try:
-        while not stop.requested and (seconds is None or time.time() - t_start < seconds):
-            feed(board.read())
-            if rec.offline is not None:
-                went_offline, failed = rec.offline, True
-                break
-            now = time.time()
-            if now - last_k >= KEEPALIVE:
-                board.write_now(b"K\n")
-                last_k = now
-            if now - t_show >= 1:
-                busiest = sorted(rec.ids.items(), key=lambda kv: -kv[1])[:4]
-                emit(Progress(now - t_start, rec.frames, (rec.frames - shown) / (now - t_show), rec.errors,
-                              rec.missed, busiest))
-                t_show, shown = now, rec.frames
-        if stop.requested:
-            reason = stop.reason + "."
-    except OSError as e:                  # serial.SerialException is one too
-        lost = isinstance(e, serial.SerialException) or e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV)
-        reason, failed = (f"Stopped: lost the CANPico ({e})." if lost else f"Stopped: {e}."), True
-    finally:
-        try:
-            offline = board.finish(feed, lambda: rec.offline is not None, linger=0.2)
-        finally:
-            try:
-                rec.close()
-            finally:
-                pcap.close()
-                if logf:
-                    logf.close()
-    if went_offline == "quiet":
-        reason = (f"Stopped: the CANPico went offline by itself: it heard nothing from the laptop for "
-                  f"{QUIET_MS // 1000} s.")
-    elif went_offline is not None:
-        reason = "Stopped: the recorder on the CANPico stopped" + (f" ({rec.other[-1]})." if rec.other else ".")
-    return Result(rec, time.time() - t_start, reason, failed or not offline, offline, pcap_path, log_path)
+    return Listening(port, bitrate=bitrate, mode=mode, beacon=beacon, stop=stop, on_event=on_event).run(
+        seconds=seconds, pcap_path=pcap_path, log=log)

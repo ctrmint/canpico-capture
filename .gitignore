@@ -11,6 +11,7 @@ dist/
 *.pcap
 *.pcapng
 *.log
+*.markers.txt
 captures/
 
 # Local blog drafts, kept out of the repo

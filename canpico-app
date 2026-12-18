@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs the CANPico desktop app. Uses this folder's .venv (make venv, made with the system's
+# packages so GTK is there) when it exists; otherwise python3.
+here="$(cd "$(dirname "$0")" && pwd)"
+py="$here/.venv/bin/python"
+[ -x "$py" ] || py=python3
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "$py" -m canpico_app "$@"

@@ -5,6 +5,7 @@ Nothing is written to the board's flash. The programs (the recorder, the replaye
 their own finally block, at END, on Ctrl-C or an error, and by themselves after QUIET_MS with no
 line from the laptop, so a laptop side that dies doesn't leave the board online (#10, #16).
 """
+import errno
 import glob
 import os
 import threading
@@ -32,11 +33,58 @@ _ports = set()
 _ports_lock = threading.Lock()
 
 
+BY_ID = "/dev/serial/by-id/*MicroPython*-if00"
+
+
+def list_boards():
+    """The CANPicos plugged in: their /dev/serial/by-id paths, sorted."""
+    return sorted(glob.glob(BY_ID))
+
+
 def find_port():
-    ports = sorted(glob.glob("/dev/serial/by-id/*MicroPython*-if00"))
+    ports = list_boards()
     if not ports:
-        raise BoardError("No CANPico found (looked for /dev/serial/by-id/*MicroPython*-if00). Use --port.")
+        raise BoardError(f"No CANPico found (looked for {BY_ID}). Use --port.")
     return ports[0]
+
+
+def no_access(e):
+    """True if e says the port's permissions keep this user out."""
+    return getattr(e, "errno", None) == errno.EACCES or "Permission denied" in str(e)
+
+
+ACCESS_ADVICE = ("This user can't open serial ports: add it to the dialout group "
+                 "(sudo usermod -aG dialout $USER), then log out and in again.")
+
+
+def opening_error(port, e):
+    msg = f"Couldn't open the CANPico at {port}: {e}"
+    if no_access(e):
+        msg += " " + ACCESS_ADVICE
+    return msg
+
+
+def info(port, wait=1.0):
+    """The firmware's banner line (e.g. 'MicroPython v1.16 on ...'), or None. Interrupts whatever
+    the board is running (its finally takes it offline) and asks the REPL for its banner; nothing
+    goes on the bus. Raises BoardError if the port can't be opened."""
+    try:
+        s = serial.Serial(port, 115200, timeout=0.05, write_timeout=3, exclusive=True)
+    except (serial.SerialException, OSError) as e:
+        raise BoardError(opening_error(port, e)) from e
+    try:
+        s.write(b"\r\x03\x03\x02")
+        buf, end = b"", time.time() + wait
+        while time.time() < end:
+            buf += s.read(1024)
+            if b"MicroPython" in buf and buf.rstrip().endswith(b">>>"):
+                break
+    finally:
+        s.close()
+    for line in buf.decode("utf-8", "replace").splitlines():
+        if line.startswith("MicroPython"):
+            return line.strip()
+    return None
 
 
 def try_write(s, data):
@@ -65,7 +113,8 @@ def stop(s):
 class Board:
     """One program on the CANPico at port. Board(port) claims the port and opens it, start()
     uploads the program, finish() stops it and closes the port. One Board per port at a time in
-    this program (Busy); a /dev/serial/by-id link and the port it points to count as one."""
+    this program (Busy); a /dev/serial/by-id link and the port it points to count as one. The
+    port is locked while open, so another program can't use it at the same time."""
 
     def __init__(self, port):
         self.port = port
@@ -76,11 +125,11 @@ class Board:
             _ports.add(self._key)
         self.closed = False
         try:
-            self.s = serial.Serial(port, 115200, timeout=0.05, write_timeout=3)
+            self.s = serial.Serial(port, 115200, timeout=0.05, write_timeout=3, exclusive=True)
         except (serial.SerialException, OSError) as e:
             self.closed = True
             self._release()
-            raise BoardError(f"Couldn't open the CANPico at {port}: {e}") from e
+            raise BoardError(opening_error(port, e)) from e
 
     def _release(self):
         with _ports_lock:

@@ -34,6 +34,13 @@ make venv                                   # once: a local Python with pyserial
 | `--mode ack` | Acknowledges the frames it receives; sends none | Only when nothing else on the bus acknowledges |
 | `--bench-beacon` | **Transmits** a frame on `0x0CBB0001` every 10 ms, so a dash on the bench has traffic to find the bitrate from | **Bench only. Never on a car** |
 
+## The desktop app
+
+`./canpico-app` watches and records a bus in a window, on GNOME (GTK 4 and libadwaita from the
+system's packages). Every connection starts listen-only, and the header always shows whether the
+CANPico is listening, acknowledging or transmitting. Details are in
+[docs/using-it.md](docs/using-it.md#the-desktop-app).
+
 ## Replay (bench only)
 
 ```bash
@@ -69,4 +76,5 @@ CANPico offline, even if it's killed. Details are in [docs/using-it.md](docs/usi
 - **The laptop side** is covered by `make test`, which feeds made-up frames through a fake CANPico, including a timer wrap and lost lines, and reads the pcap back. The code the CANPico runs is tested too, under CPython with a stand-in for the board.
 - **The same CANPico** has replayed recorded traffic into the dash and captured the dash's read requests on the bench, using simpler scripts. `./replay` is those scripts made into a tested command; its own hardware check is in the test plan.
 - **It has recorded a live bus:** on 2026-11-27, a Caterham 420R's bus at the OBD port, listen-only, with Easimap reading. The other hardware checks are listed in the [test plan](docs/test-plan.md).
+- **The desktop app** is being built in phases (#14). Its tests drive the real window under a virtual display; it has run on the bench with a CANPico, on a quiet bus.
 - **Changes** are listed in [CHANGELOG.md](CHANGELOG.md).
