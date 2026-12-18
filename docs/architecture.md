@@ -8,9 +8,10 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 
 ## The code
 
-`./capture`, `./replay` and the desktop app (`./canpico-app`) are front ends over one core: the
-`canpico` package (#20, ADR 0003). The command line's front ends, `canpico_capture.py` and
-`canpico_replay.py`, hold only the options, the printing and the exit status. The app's,
+`./capture`, `./replay`, `./simulate`, `./scenario` and the desktop app (`./canpico-app`) are
+front ends over one core: the `canpico` package (#20, ADR 0003). The command line's front ends,
+`canpico_capture.py`, `canpico_replay.py`, `canpico_simulate.py` and `canpico_scenario.py`, hold
+only the options, the printing and the exit status. The app's,
 `canpico_app/`, holds only its window and pages (#22).
 
 | Module | What it holds |
@@ -27,10 +28,12 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 | `canpico/connection.py` | One board as the app uses it: sessions one after another in a worker thread, the mode, the beacon, replays, Stop |
 | `canpico/create.py` | Made-up frames: frames by ID and bytes, a car's broadcast rows with values held or ramped, written as a recording |
 | `canpico/simulator.py` | The simulated ECU: its program for the board, the variables the node polls, a made-up drive, and `simulate()` |
+| `canpico/scenario.py` | Test scenarios: the format, the runner (each step through the recorder, the replayer or the simulator), the checks and the reports |
 
-- **Sessions report through events.** `record()`, `replay()` and `simulate()` give them to a
-  callback, in the session's own thread: the recorder's `Started` and `Progress`, the
-  replayer's and the simulator's `Progress`, once a second. They return a result with the counts and why they stopped. The
+- **Sessions report through events.** `record()`, `replay()`, `simulate()` and a scenario's
+  `run()` give them to a callback, in the session's own thread: the recorder's `Started` and
+  `Progress`, the replayer's and the simulator's `Progress`, once a second, and a scenario's
+  `RunStarted`, `Guarding`, `StepStarted`, `StepProgress`, `StepEnded` and `RunEnded`. They return a result with the counts and why they stopped. The
   core never prints, exits or needs GTK.
 - **Board I/O runs in the thread that calls the session.** The app runs them in a worker
   thread (`canpico/connection.py`) and passes their events to its UI thread. The UI reads the
@@ -48,15 +51,16 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
 
 ## The app (`canpico_app/`, #22, #24, #26)
 
-- **The header** always shows the board's state: *Offline*, *Listen only*, *Acknowledging* or
-  *Transmitting*, from the session's own start, with TEC, REC and the error state from the
+- **The header** always shows the board's state: *Offline*, *Listen only*, *Acknowledging*,
+  *Transmitting* or *Idle* (offline between a scenario's steps), from the session's own start, with TEC, REC and the error state from the
   board's status line. Stop (Ctrl+.) and the bench switch are beside it.
 - **The pages are in a sidebar** (#26), Alt+1 onwards: a header has no room for six of them, and
   more are planned.
 - **Every connection starts listen-only and disarmed.** Switching to acknowledging, or to the
   beacon, restarts the session with the new program: the board goes offline in between.
   Nothing switches while recording.
-- **Transmitting** (the bench beacon, Replay, Create's Send and Simulate) needs bench mode armed
+- **Transmitting** (the bench beacon, Replay, Create's Send, Simulate and a scenario that sends
+  or simulates) needs bench mode armed
   for this connection, after a confirmation that names what will transmit. Then the car guard: 2 s of
   listening with none of the ECU's traffic (`0x0CBB0001`, `0x0CBE0111`, `0x32E`), and during
   the run, a stop as soon as any appears (back to listen-only, disarmed) or once nothing is
@@ -70,6 +74,9 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
     the mode it had, and the 2 s of listening start again before the next run. While it runs,
     the header's TEC and REC come from the replayer's status lines.
   - **The simulator** is guarded the same way on the board, and ends the same way.
+  - **A scenario** listens for 2 s again before each step that transmits, and stops there on
+    the ECU's traffic: listen-only, disarmed. Its steps are the recorder's, the replayer's and
+    the simulator's sessions, with their own guards.
   - **No ECU writes:** on `0x0CBE1101` (29-bit), only a single frame
     `07 01 00 00 00 00 <page> <address>` or a first frame of that form followed by its
     continuations, in sequence, can be sent (`ecu.RequestRule`). Create refuses anything else
@@ -82,6 +89,9 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
   or held values, and the broadcast's ID are set before it starts; the answers' delay and the
   share left unanswered can change while it runs. It shows the counts and the values it is
   sending.
+- **Scenarios** run one at a time, from the starter set or a file, until they end or *Stop
+  scenario*; each step shows its state and checks as they come, and the report goes in
+  `reports` beside the recordings. One that only listens needs no arming.
 - **Always offline at the end:** Stop, closing the window (it waits for `OFFLINE`, at most
   10 s), Ctrl+Q, SIGINT, SIGTERM or SIGHUP, a lost port, or a fault in the worker. If the app
   itself dies, the board goes offline by itself 2 s later.
@@ -261,6 +271,28 @@ calls it.
   acknowledged on the command line, 2 s in the app.
 - **Offline at the end** as the other programs: `END`, Ctrl-C, or 2 s with nothing from the
   laptop.
+
+## Scenarios (`canpico/scenario.py`, under `./scenario`; CAP-19, #28)
+
+The format, the steps, the checks and the reports are in [scenarios.md](scenarios.md).
+
+- **No program of its own:** each step uploads the recorder (`listen`, `acknowledge`), the
+  replayer (`send`, from `create.build`) or the simulator (`simulate`), and the board goes
+  offline at the end of every step. `wait` leaves it offline.
+- **The car guard, again before each step that transmits:** 2 s with the recorder, listen-only;
+  any of the ECU's traffic stops the run there (`ECU_SEEN`). During the step, the board's own
+  guard (`OFFLINE ecu`) and a stop after 2 s with nothing acknowledged.
+- **Checks don't stop a run; faults do:** a failed check fails the scenario after every step
+  has run, while the board going quiet, nothing acknowledging, the ECU's traffic or Stop end it
+  there, and the rest are *not run*.
+- **Counts:** a listening step's come from a `Monitor` fed by the recorder (frames, IDs, error
+  events, missed frames, the ECU's frames, by ID) and the board's last status line (TEC, REC); a
+  send step's from the replayer's result; a simulate step's from the simulator's.
+- **In the app** (`connection.run_scenario`), a scenario is one job in the worker thread: the
+  header follows its steps, Stop or *Stop scenario* end it, and afterwards the board listens
+  again in the mode it had (or stays offline after a fault or Stop). The reports are written by
+  the worker; a folder that can't be written is reported, and the run still counts.
+- **Reports** never include the port's path, which carries the board's serial number.
 
 ## Timestamps
 

@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from canpico import connection, recorder, replayer, safety, simulator
+from canpico import connection, recorder, replayer, safety, scenario, simulator
 
 from .connect_page import ConnectPage
 from .create_page import CreatePage
 from .record_page import RecordPage
 from .replay_page import ReplayPage
+from .scenarios_page import ScenariosPage
 from .simulate_page import SimulatePage
 from .watch_page import WatchPage
 
-STATE_CLASSES = ("offline", "starting", "listen", "ack", "transmitting", "stopping")
+STATE_CLASSES = ("offline", "starting", "listen", "ack", "transmitting", "idle", "stopping")
 CLOSE_LIMIT_S = 10          # the board goes offline by itself 2 s after the laptop goes quiet anyway
 
 
@@ -91,12 +92,14 @@ class Window(Adw.ApplicationWindow):
         self.replay_page = ReplayPage(self)
         self.create_page = CreatePage(self)
         self.simulate_page = SimulatePage(self)
+        self.scenarios_page = ScenariosPage(self)
         self.stack.add_titled_with_icon(self.connect_page, "connect", "Connect", "network-wired-symbolic")
         self.stack.add_titled_with_icon(self.watch_page, "watch", "Watch", "utilities-system-monitor-symbolic")
         self.stack.add_titled_with_icon(self.record_page, "record", "Record", "media-record-symbolic")
         self.stack.add_titled_with_icon(self.replay_page, "replay", "Replay", "media-playback-start-symbolic")
         self.stack.add_titled_with_icon(self.create_page, "create", "Create", "document-edit-symbolic")
         self.stack.add_titled_with_icon(self.simulate_page, "simulate", "Simulate", "system-run-symbolic")
+        self.stack.add_titled_with_icon(self.scenarios_page, "scenarios", "Scenarios", "view-list-bullet-symbolic")
         split = Adw.OverlaySplitView(sidebar=self._sidebar(), content=self.stack, sidebar_width_fraction=0.12,
                                      min_sidebar_width=150, max_sidebar_width=200)
         view.set_content(split)
@@ -118,7 +121,8 @@ class Window(Adw.ApplicationWindow):
                          ("page-record", lambda: self.stack.set_visible_child_name("record")),
                          ("page-replay", lambda: self.stack.set_visible_child_name("replay")),
                          ("page-create", lambda: self.stack.set_visible_child_name("create")),
-                         ("page-simulate", lambda: self.stack.set_visible_child_name("simulate"))):
+                         ("page-simulate", lambda: self.stack.set_visible_child_name("simulate")),
+                         ("page-scenarios", lambda: self.stack.set_visible_child_name("scenarios"))):
             a = Gio.SimpleAction(name=name)
             a.connect("activate", lambda _a, _p, fn=fn: fn())
             self.add_action(a)
@@ -165,6 +169,7 @@ class Window(Adw.ApplicationWindow):
             self.replay_page.on_offline()
             self.create_page.on_offline()
             self.simulate_page.on_offline()
+            self.scenarios_page.on_offline()
         self._update_controls()
 
     def on_event(self, event):
@@ -172,7 +177,8 @@ class Window(Adw.ApplicationWindow):
         self.replay_page.on_event(event)
         self.create_page.on_event(event)
         self.simulate_page.on_event(event)
-        if not isinstance(event, (recorder.Progress, replayer.Progress, simulator.Progress)):
+        self.scenarios_page.on_event(event)
+        if not isinstance(event, (recorder.Progress, replayer.Progress, simulator.Progress, scenario.StepProgress)):
             self._update_controls()
 
     def on_armed(self, armed):
@@ -183,12 +189,13 @@ class Window(Adw.ApplicationWindow):
     def _update_controls(self):
         on = self.connected
         self.stop_button.set_sensitive(on)
-        self.bench.set_sensitive(on and self.conn.state in ("listen", "ack", "transmitting"))
+        self.bench.set_sensitive(on and self.conn.state in ("listen", "ack", "transmitting", "idle"))
         self.connect_page.update(self.conn)
         self.record_page.update(self.conn)
         self.replay_page.update(self.conn)
         self.create_page.update(self.conn)
         self.simulate_page.update(self.conn)
+        self.scenarios_page.update(self.conn)
 
     def _tick(self):
         snap = None
@@ -248,7 +255,7 @@ class Window(Adw.ApplicationWindow):
             return True
         dialog = Adw.AlertDialog(heading="Arm bench mode?",
                                  body="This connection may then transmit: the bench beacon (0x0CBB0001 "
-                                      "every 10 ms), replays, made-up frames and a simulated ECU. "
+                                      "every 10 ms), replays, made-up frames, a simulated ECU and scenarios. "
                                       "Never on a car.")
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("arm", "Arm")
@@ -290,7 +297,7 @@ class Window(Adw.ApplicationWindow):
                              ("Record or stop recording", "<Control>r"), ("Add a marker", "<Control>m"),
                              ("Pause the trace", "<Control>p"), ("Connect page", "<Alt>1"),
                              ("Watch page", "<Alt>2"), ("Record page", "<Alt>3"), ("Replay page", "<Alt>4"),
-                             ("Create page", "<Alt>5"), ("Simulate page", "<Alt>6"),
+                             ("Create page", "<Alt>5"), ("Simulate page", "<Alt>6"), ("Scenarios page", "<Alt>7"),
                              ("Quit", "<Control>q")):
             section.add(Adw.ShortcutsItem(title=title, accelerator=accel))
         dialog.add(section)
@@ -298,6 +305,6 @@ class Window(Adw.ApplicationWindow):
 
     def _about(self):
         Adw.AboutDialog(application_name="CANPico", application_icon="network-wired-symbolic",
-                        version=self.get_application().version, comments="Watch, record, replay and simulate a CAN bus",
+                        version=self.get_application().version, comments="Watch, record, replay, simulate and test a CAN bus",
                         website="https://github.com/ctrmint/canpico-capture").present(self)
 

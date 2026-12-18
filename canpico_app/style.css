@@ -4,7 +4,7 @@
   border-radius: 999px;
   font-weight: bold;
 }
-.badge.offline, .badge.starting, .badge.stopping {
+.badge.offline, .badge.starting, .badge.idle, .badge.stopping {
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 .badge.listen {

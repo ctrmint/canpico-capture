@@ -1,0 +1,9 @@
+# The bench before anything transmits: the node sends nothing unasked, and the bus is clean.
+Title: A quiet bus
+About: Listening for 10 s: no frames, no error events.
+Needs: a CAN node in LISTEN or LISTEN ACK, and nothing else transmitting
+
+listen 10 s
+  expect heard = 0
+  expect errors = 0
+  expect missed = 0

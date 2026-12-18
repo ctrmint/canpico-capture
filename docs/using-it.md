@@ -161,6 +161,24 @@ answers read requests, so a dash or a CAN node can be tested on the bench, polli
 - **At the end:** the frames sent and skipped, requests answered, unanswered and dropped, and the
   longest gap between a request's frames.
 
+## Test scenarios
+
+`./scenario` runs test scenarios: text files of steps that listen, acknowledge, send made-up frames
+or simulate the ECU, with checks on what each counts, and a Markdown and a JSON report of each run.
+The format and the starter set are in [scenarios.md](scenarios.md).
+
+```bash
+./scenario list                                              # the starter set
+./scenario run scenarios/quiet-bus.scenario                  # listens only
+./scenario run --bench scenarios/acknowledged.scenario       # transmits: bench only
+```
+
+- **Made-up data only:** no step reads a recording.
+- **A scenario that transmits** needs `--bench`, listens for 2 s before each such step and stops on
+  the ECU's traffic, as `./replay` does. **Never on a car.**
+- **Reports** go in `./reports` (`--reports` for another folder); `.gitignore` keeps them out of
+  the clone's commits. They never include the port's path.
+
 ## Checking a capture
 
 ```bash
@@ -198,8 +216,12 @@ make venv                                          # sees the system's GTK
 - **Simulate (bench only):** a simulated ECU, as `./simulate`: the car, a made-up drive or held
   values, and the broadcast's ID, then *Simulate*. The answers' delay and the share left
   unanswered can change while it runs. It shows its counts and the values it is sending.
+- **Scenarios:** the starter set, and files opened from disk, with what each needs. *Run*, then
+  each step's state and checks as they come, and the result with its report. One that only
+  listens runs once connected; one that transmits needs bench mode too. *Stop scenario* ends it
+  and the CANPico listens again. Reports go in `reports` beside the recordings.
 - **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection
-  transmit: the bench beacon, Replay, Create's *Send* and Simulate. Before transmitting, the app listens
+  transmit: the bench beacon, Replay, Create's *Send*, Simulate and scenarios that transmit. Before transmitting, the app listens
   for 2 s and refuses if the ECU's traffic is there; it stops if the ECU appears. That check
   can't see a sleeping ECU: **never arm it on a car.**
 - **No ECU writes:** on the ECU's request ID `0x0CBE1101`, only read requests are ever sent.
@@ -213,7 +235,7 @@ make venv                                          # sees the system's GTK
 | Ctrl+R | Record or stop recording |
 | Ctrl+M | Add a marker |
 | Ctrl+P | Pause the trace |
-| Alt+1 to Alt+6 | Connect, Watch, Record, Replay, Create, Simulate |
+| Alt+1 to Alt+7 | Connect, Watch, Record, Replay, Create, Simulate, Scenarios |
 | Ctrl+Q | Quit |
 
 ## Troubleshooting

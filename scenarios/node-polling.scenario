@@ -1,0 +1,12 @@
+# The simulated 420R answering a CAN node's read requests. Its broadcast goes on the 420R's own
+# ID, 0x0CBB0001, so the node streams the made-up drive to its display: run it only when that's
+# wanted, and with the node in POLL.
+Title: A node's polling answered
+About: The simulated 420R for 60 s, with a made-up drive: read requests answered, none dropped.
+Needs: a CAN node in POLL, and its display showing made-up values
+
+simulate 420R for 60 s
+  expect answered >= 600
+  expect dropped = 0
+  expect skipped = 0
+  expect tec = 0
