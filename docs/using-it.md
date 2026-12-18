@@ -259,6 +259,35 @@ outside its mode fails the run, and the first frames outside are marked in the r
 - **Reports** go in `./reports` (`--reports` for another folder); `.gitignore` keeps them out of
   the clone's commits. They never include the port's path.
 
+## A node's log against a recording
+
+`./compare` matches a caterham-can-node log, frame by frame, against a recording of the same run (#36).
+It sends nothing and needs no CANPico.
+
+```bash
+./compare node-logs/node-….clog run.pcap                  # the node's log, then the recording
+./compare node.clog run.log --tolerance-ms 20 --json result.json
+```
+
+- **The node's log** is a `.clog` from the node's `dev.py canlog`. It's read with the node's own
+  reader, so caterham-can-node's clone must be beside this one (or `CATERHAM_CAN_NODE` names it).
+- **The recording** is a pcap, pcapng, candump log or CSV: the CANPico's recording of the run, or
+  on a bench the file that was replayed into the node.
+- **The clocks are aligned:** the offset from frames that appear once or twice on each side, then
+  the drift. The fit goes through medians, so a tail of late frames doesn't pull it.
+- **Matched** frames have the same ID, format and bytes within the tolerance (10 ms unless
+  `--tolerance-ms` says otherwise). **Late** ones match later than that, within 2 s.
+- **Missing** frames are on one side and not the other, inside the span both cover. Frames before
+  or after it are counted apart. So frames lost at the very start or end of a log count as outside.
+- **Identical frames that repeat faster than twice the tolerance** can be paired one off after a
+  loss: the counts stay right, those pairs' times don't. Use a smaller tolerance for them.
+- **The timing** after the alignment is signed: + is later in the node's log. Earliest, 5 %,
+  median, 95 % and latest.
+- **Missing frames** are listed by time, ID and length; `--data` adds their bytes. A car's frames
+  are private: keep both files and the result out of the repositories.
+- **The exit status** is 0 when nothing is missing, 1 when something is, and 2 when the files
+  can't be compared.
+
 ## Checking a capture
 
 ```bash
@@ -306,6 +335,9 @@ make venv                                          # sees the system's GTK
   each step's state and checks as they come, and the result with its report. One that only
   listens runs once connected; one that transmits needs bench mode too. *Stop scenario* ends it
   and the CANPico listens again. Reports go in `reports` beside the recordings.
+- **Compare:** a node's log and a recording, then *Compare*, as `./compare` does. The counts, the
+  timing, and the first frames missing from each side; *Show bytes* adds their bytes. It needs
+  no CANPico.
 - **Bench mode (bench only):** the *Bench* switch asks first, then lets this connection
   transmit: the bench beacon, Replay, Create's *Send*, Simulate, Flood and scenarios that transmit. Before transmitting, the app listens
   for 2 s and refuses if the ECU's traffic is there; it stops if the ECU appears. That check
@@ -321,7 +353,7 @@ make venv                                          # sees the system's GTK
 | Ctrl+R | Record or stop recording |
 | Ctrl+M | Add a marker |
 | Ctrl+P | Pause the trace |
-| Alt+1 to Alt+8 | Connect, Watch, Record, Replay, Create, Simulate, Flood, Scenarios |
+| Alt+1 to Alt+9 | Connect, Watch, Record, Replay, Create, Simulate, Flood, Scenarios, Compare |
 | Ctrl+Q | Quit |
 
 ## Troubleshooting

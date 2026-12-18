@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
 import canpico_app.record_page as record_page  # noqa: E402
 import canpico_app.simulate_page as simulate_page  # noqa: E402
-from canpico import board, create, ecu, faults, safety, scenario  # noqa: E402
+from canpico import board, compare, create, ecu, faults, safety, scenario  # noqa: E402
 from canpico.files import Frame, load_frames  # noqa: E402
 from canpico_app.app import App  # noqa: E402
 from test_app_core import quiet_records  # noqa: E402
@@ -755,6 +755,41 @@ def test_a_scenarios_device_mode(win, tmp_path, monkeypatch):
     assert page.step_rows[0].result.get_label() == "Failed"
     assert page.step_rows[0].get_subtitle() == "heard &gt;= 0: got 1, 1 frame outside LISTEN ACK"   # markup
     assert "- 123 [1] A5 at " in open(page.last_paths[0]).read()
+
+
+def test_compare_a_nodes_log(win, tmp_path, monkeypatch):
+    """Compare (#36): both files before Compare; the counts, the frames missing, bytes only when
+    asked; and a pair it can't compare. It needs no CANPico."""
+    page = win.compare_page
+    win.stack.set_visible_child_name("compare")
+    assert not page.button.get_sensitive() and page.state_row.get_title() == "Ready"
+    rec = [Frame(i * 0.01, 0x18FF0001, True, False, bytes([0x21, i, 0, 0, 0, 0, 0, 0])) for i in range(200)]
+    node = [Frame(f.t + 50.0, f.id, f.ext, False, f.data) for f in rec]
+    del node[42]
+    create.write(rec, str(tmp_path / "run.pcap"))
+    create.write(node, str(tmp_path / "node.pcap"))
+    monkeypatch.setattr(compare, "load_node_log", lambda path, repo=None: compare.load_recording(path))
+    page.set_node_log(str(tmp_path / "node.pcap"))
+    assert not page.button.get_sensitive()                              # the recording too
+    page.set_recording(str(tmp_path / "run.pcap"))
+    assert page.button.get_sensitive() and page.rec_row.get_subtitle() == "run.pcap"
+    page.run()
+    assert spin(lambda: not page.comparing) and page.state_row.get_title() == "Frames missing"
+    labels = {name: label.get_label() for name, label in page.counts.labels.items()}
+    assert labels["Node's log"] == "199" and labels["Matched"] == "199" and labels["Missing from the node's log"] == "1"
+    assert labels["Missing from the recording"] == "0" and labels["Late"] == "0"
+    assert labels["Drift, ppm"].startswith(("+", "-")) and labels["Latest, ms"].startswith("+")
+    row = page.missing.get_row_at_index(0)
+    assert row.get_subtitle() == "Not in the node's log" and row.get_title().endswith("18FF0001 [8]")
+    assert page.missing.get_row_at_index(1) is None
+    page.data.set_active(True)
+    assert page.missing.get_row_at_index(0).get_title().endswith("18FF0001 [8]  21 2A 00 00 00 00 00 00")
+    page.set_recording(str(tmp_path / "missing.pcap"))
+    page.run()
+    assert spin(lambda: not page.comparing) and page.state_row.get_title() == "Can't compare"
+    assert "missing.pcap: No such file" in page.state_row.get_subtitle()
+    assert page.counts.labels["Matched"].get_label() == "–" and page.missing.get_row_at_index(0) is None
+    assert win.conn is None or not win.conn.connected                    # nothing was connected
 
 
 def test_stop_scenario_and_stop(win, tmp_path):
