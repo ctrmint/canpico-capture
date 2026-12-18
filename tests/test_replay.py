@@ -14,6 +14,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import canpico_replay as cr  # noqa: E402
+from canpico import board, replayer  # noqa: E402
+from canpico.files import Frame, load_frames  # noqa: E402
 
 EFF, RTR, ERR = 0x80000000, 0x40000000, 0x20000000
 
@@ -100,25 +102,25 @@ EXPECTED = [(round(t, 6), cid, ext, rtr, data) for t, cid, ext, rtr, data in MAD
 def test_pcap(tmp_path, nano, big):
     p = tmp_path / "r.pcap"
     p.write_bytes(pcap_bytes(MADE_UP, nano, big))
-    assert as_tuples(cr.load_frames(p)) == EXPECTED
+    assert as_tuples(load_frames(p)) == EXPECTED
 
 
 def test_pcapng(tmp_path):
     p = tmp_path / "r.pcapng"
     p.write_bytes(pcapng_bytes(MADE_UP))
-    assert as_tuples(cr.load_frames(p)) == EXPECTED
+    assert as_tuples(load_frames(p)) == EXPECTED
 
 
 def test_candump_log(tmp_path):
     p = tmp_path / "r.log"
     p.write_text(candump_text(MADE_UP) + "(1001.000000) can0 123##1AABB\n")   # a CAN FD line: left out
-    assert as_tuples(cr.load_frames(p)) == EXPECTED
+    assert as_tuples(load_frames(p)) == EXPECTED
 
 
 def test_mbetool_csv(tmp_path):
     p = tmp_path / "r.csv"
     p.write_text(csv_text(MADE_UP))
-    assert as_tuples(cr.load_frames(p)) == [e for e in EXPECTED if not e[3]]
+    assert as_tuples(load_frames(p)) == [e for e in EXPECTED if not e[3]]
 
 
 def test_wrong_link_type(tmp_path):
@@ -127,19 +129,19 @@ def test_wrong_link_type(tmp_path):
     p = tmp_path / "eth.pcap"
     p.write_bytes(bytes(b))
     with pytest.raises(ValueError, match="link type 1"):
-        cr.load_frames(p)
+        load_frames(p)
 
 
 def frames():
-    return [cr.Frame(*f) for f in MADE_UP]
+    return [Frame(*f) for f in MADE_UP]
 
 
 def test_select_window_ids_and_remote():
-    chosen, remote = cr.select(frames())
+    chosen, remote = replayer.select(frames())
     assert remote == 1 and len(chosen) == len(MADE_UP) - 1
-    chosen, remote = cr.select(frames(), ids={0x0CBB0001})
+    chosen, remote = replayer.select(frames(), ids={0x0CBB0001})
     assert remote == 0 and {f.id for f in chosen} == {0x0CBB0001} and len(chosen) == 24
-    chosen, _ = cr.select(frames(), start=0.045, seconds=0.1)     # edges between frames, clear of rounding
+    chosen, _ = replayer.select(frames(), start=0.045, seconds=0.1)     # edges between frames, clear of rounding
     assert all(0.045 <= f.t - 1000.0 < 0.145 for f in chosen) and len(chosen) == 10
 
 
@@ -194,13 +196,13 @@ def run_play(chosen, speed=1.0, loop=False, accept=None, status=None, backlog=No
     def sleep(dt):
         now[0] += 0.001
 
-    state = cr.play(port, chosen, speed=speed, loop=loop, clock=lambda: now[0], sleep=sleep, show=False, send=send)
+    state = replayer.play(port, chosen, speed=speed, loop=loop, clock=lambda: now[0], sleep=sleep, send=send)
     return writes, state
 
 
 def test_play_keeps_the_recorded_timing():
     """Each frame goes out no earlier than its time, scaled by --speed, and in order."""
-    chosen, _ = cr.select(frames())
+    chosen, _ = replayer.select(frames())
     writes, state = run_play(chosen, speed=2.0)
     assert state["handed"] == len(chosen) and state["rounds"] == 1 and state["late"] == 0
     sent = [(t, f) for t, b in writes for f in decode_lines(b.decode())]
@@ -212,7 +214,7 @@ def test_play_keeps_the_recorded_timing():
 
 def test_partial_writes_go_out_whole_and_in_order():
     """The port takes 7 bytes at a time: every byte still goes, in order, and nothing waits."""
-    chosen, _ = cr.select(frames())
+    chosen, _ = replayer.select(frames())
     writes, state = run_play(chosen, speed=20.0, accept=lambda now, data: min(7, len(data)))
     text = (b"".join(b for _, b in writes) + state["outbox"]).decode()   # finish() sends the rest
     handed = [(f.id, f.ext, f.data) for f in chosen if (f.id, f.ext, f.data) in decode_lines(text)]
@@ -222,9 +224,9 @@ def test_partial_writes_go_out_whole_and_in_order():
 
 def test_frames_wait_for_a_busy_link_then_share_a_line_or_count_as_late():
     """#10: while the link is busy, due frames wait; any more than LATE behind are dropped as late."""
-    fs = [cr.Frame(i * 0.001, 0x100 + i, False, False, bytes([i])) for i in range(200)]
+    fs = [Frame(i * 0.001, 0x100 + i, False, False, bytes([i])) for i in range(200)]
     busy_until = 0.120
-    writes, state = run_play(fs, backlog=lambda now: cr.BACKLOG + 1 if now < busy_until else 0)
+    writes, state = run_play(fs, backlog=lambda now: replayer.BACKLOG + 1 if now < busy_until else 0)
     sent = [f for _, b in writes for f in decode_lines(b.decode())]
     late = state["late"]
     assert 60 <= late <= 75                                    # behind by more than LATE (50 ms) when it freed
@@ -234,41 +236,41 @@ def test_frames_wait_for_a_busy_link_then_share_a_line_or_count_as_late():
 
 
 def test_a_backlog_in_the_driver_counts_as_busy():
-    fs = [cr.Frame(i * 0.001, 0x100, False, False, b"") for i in range(100)]
-    _, state = run_play(fs, backlog=lambda now: cr.BACKLOG + 1)
+    fs = [Frame(i * 0.001, 0x100, False, False, b"") for i in range(100)]
+    _, state = run_play(fs, backlog=lambda now: replayer.BACKLOG + 1)
     assert state["handed"] == 0 and state["late"] > 40
 
 
 def test_keepalives_through_a_gap():
     """A 3 s gap in the recording: the laptop still writes at least every KEEPALIVE."""
-    fs = [cr.Frame(0.0, 0x100, False, False, b""), cr.Frame(3.0, 0x101, False, False, b"")]
+    fs = [Frame(0.0, 0x100, False, False, b""), Frame(3.0, 0x101, False, False, b"")]
     writes, _ = run_play(fs)
     times = [t for t, _ in writes]
-    assert max(b - a for a, b in zip(times, times[1:])) <= cr.KEEPALIVE + 0.002
+    assert max(b - a for a, b in zip(times, times[1:])) <= replayer.KEEPALIVE + 0.002
     assert sum(b == b"K\n" for _, b in writes) >= 5
 
 
 def test_stops_when_nothing_acknowledges():
     """#11: frames queued, none sent, for NO_ACK seconds."""
-    fs = [cr.Frame(i * 0.02, 0x100, False, False, b"") for i in range(1000)]
+    fs = [Frame(i * 0.02, 0x100, False, False, b"") for i in range(1000)]
 
     def status(now):
         q = int(now / 0.02) + 1
         return f"S {q} 0 0 0 CAN(mode=CAN_MODE_NORMAL, TEC=128, REC=0, Error Passive)\n"
 
-    with pytest.raises(cr.Stopped) as e:
+    with pytest.raises(replayer.Stopped) as e:
         run_play(fs, status=status)
     assert e.value.failed and "acknowledged" in str(e.value)
-    assert f"{cr.NO_ACK:g} s" in str(e.value)
+    assert f"{replayer.NO_ACK:g} s" in str(e.value)
 
 
 def test_a_slow_start_isnt_mistaken_for_no_acknowledgement():
     """A CAN node acknowledges only after its bitrate search: sent moving again resets the wait."""
-    fs = [cr.Frame(i * 0.02, 0x100, False, False, b"") for i in range(500)]
+    fs = [Frame(i * 0.02, 0x100, False, False, b"") for i in range(500)]
 
     def status(now):
         q = int(now / 0.02) + 1
-        sent = 0 if now < cr.NO_ACK - 1 else q - 1
+        sent = 0 if now < replayer.NO_ACK - 1 else q - 1
         return f"S {q} {sent} 0 0 CAN(mode=CAN_MODE_NORMAL, TEC=0, REC=0)\n"
 
     _, state = run_play(fs, status=status)
@@ -374,9 +376,9 @@ class FakeReplayer:
 
 @pytest.fixture
 def fake(monkeypatch):
-    monkeypatch.setattr(cr.serial, "Serial", FakeReplayer)
-    monkeypatch.setattr(cr.time, "sleep", lambda s: None)
-    monkeypatch.setattr(cr, "END_WAIT", 0.2)
+    monkeypatch.setattr(board.serial, "Serial", FakeReplayer)
+    monkeypatch.setattr(board.time, "sleep", lambda s: None)
+    monkeypatch.setattr(board, "END_WAIT", 0.2)
     FakeReplayer.skipped, FakeReplayer.acked, FakeReplayer.answer_end = 0, True, True
     FakeReplayer.deaf, FakeReplayer.on_line = False, None
     yield FakeReplayer
@@ -463,7 +465,7 @@ def test_hangup_stays_ignored_under_nohup(tmp_path, fake):
 
 
 def test_nothing_acknowledging_stops_it_with_the_reason(tmp_path, fake, capsys, monkeypatch):
-    monkeypatch.setattr(cr, "NO_ACK", 0.05)
+    monkeypatch.setattr(replayer, "NO_ACK", 0.05)
     FakeReplayer.acked = False
     with pytest.raises(SystemExit) as e:
         cr.main(["--bench", "--loop", "--port", "x", str(recording(tmp_path))])
@@ -493,7 +495,7 @@ def test_no_answer_at_all_says_so(tmp_path, fake, capsys):
 def test_losing_the_port_is_reported(tmp_path, fake, capsys, monkeypatch):
     def gone(s, data):
         raise OSError(5, "Input/output error")
-    monkeypatch.setattr(cr, "try_write", gone)
+    monkeypatch.setattr(replayer, "try_write", gone)
     with pytest.raises(SystemExit) as e:
         cr.main(["--bench", "--speed", "20", "--port", "x", str(recording(tmp_path))])
     assert e.value.code == 1
@@ -504,3 +506,27 @@ def test_seconds_help_says_it_is_a_stretch_not_a_run_time(capsys):
     with pytest.raises(SystemExit):
         cr.main(["--help"])
     assert "not a run time" in " ".join(capsys.readouterr().out.split())
+
+
+def test_a_port_that_cant_be_opened_is_reported(tmp_path, fake, monkeypatch):
+    """#20: it used to end in a traceback."""
+    def cant_open(*args, **kwargs):
+        raise board.serial.SerialException("[Errno 2] could not open port x")
+    monkeypatch.setattr(board.serial, "Serial", cant_open)
+    with pytest.raises(SystemExit) as e:
+        cr.main(["--bench", "--port", "x", str(recording(tmp_path))])
+    assert str(e.value) == "Couldn't open the CANPico at x: [Errno 2] could not open port x"
+
+
+def test_a_signal_while_the_replayer_starts_still_stops_it_cleanly(tmp_path, fake, capsys, monkeypatch):
+    """#20: it used to exit at once, leaving the CANPico to go offline by itself 2 s later."""
+    class SignalAtStart(FakeReplayer):
+        def _take(self, b):
+            if not self.running and b.endswith(b"\x04"):
+                os.kill(os.getpid(), signal.SIGTERM)
+            super()._take(b)
+    monkeypatch.setattr(board.serial, "Serial", SignalAtStart)
+    cr.main(["--bench", "--port", "x", str(recording(tmp_path))])
+    out = capsys.readouterr().out
+    assert "0 frames handed over" in out and "Stopped by SIGTERM." in out and "The CANPico is offline." in out
+    assert SignalAtStart.last.written.endswith(b"\nEND\n\x02") and SignalAtStart.last.closed

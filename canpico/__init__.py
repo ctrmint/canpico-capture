@@ -1,0 +1,16 @@
+"""The core of canpico-capture: the CANPico board session, the recorder and the replayer (#20).
+
+`./capture`, `./replay` and the desktop app (#14, ADR 0003) are front ends over it. Nothing here
+prints, exits or needs GTK:
+- a session runs in whichever thread calls it (the app's never runs on its UI thread);
+- it reports through events, given to an on_event callback in that thread;
+- it stops when asked through a canpico.stopping.Stop, from a signal or another thread;
+- it raises canpico.board.BoardError, with a message for people, when the CANPico can't be
+  found, opened or started.
+
+board      one program on one CANPico: upload, lines both ways, always offline at the end
+stopping   the stop request, and Ctrl-C, SIGTERM and SIGHUP for the command line
+files      CAN frames, and the pcap, pcapng, candump and CSV files they're kept in
+recorder   recording to pcap and a candump log, counting what was lost
+replayer   replaying a recording at its timing (BENCH ONLY: it transmits)
+"""

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **One core under `./capture` and `./replay` (#20, CAP-11):** the `canpico` package, which
+  the desktop app will use too. The command line behaves as before, except on four error paths:
+  - `./capture` reports an output file it can't write, after stopping the CANPico, instead of
+    a Python traceback;
+  - `./replay` reports a port it can't open instead of a traceback;
+  - a stop while the replayer starts now waits for it to start, then stops it like any other
+    stop and confirms it's offline. It used to exit at once and leave the CANPico to go
+    offline by itself 2 s later;
+  - if the port fails after the CANPico has said it's offline, `./capture`'s summary now says
+    it's offline, as `./replay`'s did.
 - **The desktop app is decided (#14, #18):** ADR 0003, and its requirements CAP-11 to CAP-20.
 - **`./replay` (bench only):** plays a recording back through the CANPico at its recorded
   timing, into a dash or a CAN node on the bench (#7, CAP-08, CAP-09, ADR 0002).

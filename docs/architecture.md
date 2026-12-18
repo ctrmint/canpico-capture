@@ -1,15 +1,45 @@
 # Architecture
 
 ```text
-CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── laptop: canpico_capture.py ── capture.pcap
+CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── laptop: ./capture (canpico) ── capture.pcap
                 │                                                         └─ capture.log (optional)
                 └─ Canis Labs MicroPython, running the recorder uploaded by the script
 ```
 
+## The code
+
+`./capture`, `./replay` and, from phase 3 of #14, the desktop app are front ends over one core:
+the `canpico` package (#20, ADR 0003). The command line's front ends, `canpico_capture.py` and
+`canpico_replay.py`, hold only the options, the printing and the exit status.
+
+| Module | What it holds |
+|---|---|
+| `canpico/board.py` | One program on one CANPico: finding the port, the upload through the raw REPL, `READY`, writing without waiting, and the stop (`END`, then Ctrl-C, then back to the REPL) |
+| `canpico/stopping.py` | The stop request, and Ctrl-C, SIGTERM and SIGHUP for the command line |
+| `canpico/files.py` | Frames, and the pcap, pcapng, candump and CSV files |
+| `canpico/recorder.py` | The recorder: its program for the board, the records into the pcap and the log, and `record()` |
+| `canpico/replayer.py` | The replayer: its program for the board, the timing, and `replay()` |
+
+- **Sessions report through events.** `record()` and `replay()` give them to a callback, in
+  the session's own thread: the recorder's `Started` and `Progress`, the replayer's
+  `Progress`, once a second. They return a result with the counts and why they stopped. The
+  core never prints, exits or needs GTK.
+- **Board I/O runs in the thread that calls the session.** The app will run sessions off its
+  UI thread and pass their events to it.
+- **Stopping is one request** (`Stop`), checked at every pass of a session's loop. A signal
+  handler or another thread sets it, and a session always stops the same way: `END`, the lines
+  still on their way, the last status and `OFFLINE`, then Ctrl-C if that doesn't come within
+  3 s.
+- **One session per port** in a program. A `/dev/serial/by-id` link and the port it points to
+  count as one.
+- **Errors:** `BoardError`, with a message for people, when the CANPico can't be found, opened
+  or started. A program that didn't start is stopped, and its port freed. A recording whose
+  file can't be written stops the CANPico before saying so.
+
 ## Two halves
 
-**On the CANPico: the recorder.** It is a short MicroPython program, `PICO_CODE` in
-`canpico_capture.py`.
+**On the CANPico: the recorder.** It is a short MicroPython program, `CODE` in
+`canpico/recorder.py`.
 - **How it gets there:** the script uploads it through the **raw REPL** every time it starts. Nothing is written to the board's flash, so the board is unchanged afterwards.
 - **What it uses:** Canis Labs' built-in CAN library (`rp2.CAN`, `CANFrame`, `CANID`), with
   error events switched on (`recv_errors=True`): without it, the controller keeps none (#9).
@@ -23,7 +53,7 @@ CAN bus ── CANPico (CAN controller + transceiver, RP2040) ──USB── la
   no line has arrived from the laptop for 2 s, so it doesn't stay online if the laptop side is
   killed or crashes (#16).
 
-**On the laptop: `canpico_capture.py`.** It reads the lines, writes the pcap and the optional
+**On the laptop: `canpico/recorder.py`, under `./capture`.** It reads the lines, writes the pcap and the optional
 log, counts what was lost, and shows progress. It writes `K` every 0.5 s. Ctrl-C, SIGTERM and
 SIGHUP (unless ignored, as under `nohup`) all stop it the same way: `END`, then the lines still
 on their way, the last status and `OFFLINE`; if that doesn't come within 3 s, Ctrl-C to the
@@ -75,7 +105,7 @@ USB is the limit:
   and a record takes 38 hex characters.
 - Taking a full queue (128 records) as bytes costs about 3 ms, and hex-encoding it 2 ms.
 
-## Replay (`canpico_replay.py`, bench only)
+## Replay (`canpico/replayer.py`, under `./replay`; bench only)
 
 The same idea in the other direction. The script uploads a small replayer through the raw
 REPL, which sets the controller to normal mode and reads lines from USB (#10, #11):
